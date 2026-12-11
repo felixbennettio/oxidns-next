@@ -1,0 +1,861 @@
+---
+title: Management API
+sidebar_position: 4
+---
+
+import Admonition from '@theme/Admonition';
+
+
+The OxiDNS Next management API is a separate control plane for health checks, configuration validation and persistence, process control, logs, upgrades, plugin extension APIs, and Prometheus metrics. This page is the interface map; detailed request formats, response fields, and examples live in topic pages.
+
+## Recommended workflow
+
+1. Configure listening, TLS, Basic Auth, CORS, and the WebUI through [Conventions and Security](api/conventions.mdx).
+2. Check the listener with `GET /api/healthz`, then use `GET /api/readyz` for DNS service readiness.
+3. Validate configuration before saving it; apply it through reload and poll the reload status.
+4. Expose control, logs, upgrades, and plugin data only to trusted networks.
+5. Keep `/api/metrics` within the same access-control boundary as the management plane.
+
+## Interface map
+
+| Topic | Main routes |
+| --- | --- |
+| [Conventions and Security](api/conventions.mdx) | Listening, HTTPS/mTLS, Basic Auth, WebUI, CORS, route layout, configuration templates |
+| [Health, Control, Logs, and Upgrades](api/control.mdx) | `/api/health*`, `/api/build`, `/api/control`, reload, logs/SSE, and upgrade |
+| [Configuration API](api/configuration.mdx) | Read, write, check, and validate configuration |
+| [Plugin Extension APIs](api/plugins.mdx) | Cache, cron, download, matcher, provider, reverse lookup, and query recorder |
+| [Prometheus Metrics](api/metrics.mdx) | `/api/metrics` and the metric catalog |
+
+## Compatibility
+
+The management API reflects capabilities compiled into the current binary. Automation should inspect `/api/build` for bundle and plugin support and tolerate absent routes for optional plugins. Repeat readiness, configuration validation, and critical API smoke tests after an upgrade.
+
+Listen addresses support `ip:port`, `[ipv6]:port`, and `:port`. `http: ":9088"` binds as dual-stack `[::]:9088`; use `0.0.0.0:9088` for IPv4-only.
+
+### Expanded Form
+
+```yaml
+api:
+  http:
+    listen: "127.0.0.1:9443"
+    ssl:
+      cert: "/etc/oxidns-next/api.crt"
+      key: "/etc/oxidns-next/api.key"
+      client_ca: "/etc/oxidns-next/client-ca.crt"
+      require_client_cert: true
+    auth:
+      type: accounts
+      database: "./data/oxidns-next-auth.db"
+      bootstrap_token_env: OXIDNS_NEXT_BOOTSTRAP_TOKEN
+      session_ttl_seconds: 43200
+      cookie_same_site: lax
+      public_url: "https://dns.example.com"
+      passkey:
+        rp_id: "dns.example.com"
+        origins: ["https://dns.example.com"]
+      oidc:
+        issuer_url: "https://id.example.com"
+        client_id: "oxidns-next"
+        client_secret_env: OXIDNS_NEXT_OIDC_CLIENT_SECRET
+        redirect_url: "https://dns.example.com/api/auth/oidc/callback"
+        allowed_users:
+          - claim: "admin@example.com"
+            username: "admin"
+    webui:
+      root: "/etc/oxidns-next/webui"
+      index: "index.html"
+```
+
+## Authentication and Transport
+
+### TLS
+
+When both `ssl.cert` and `ssl.key` are configured, the API is served over HTTPS.
+
+Optional hardening:
+
+* `client_ca`
+  * Configures the client CA.
+* `require_client_cert`
+  * Enforces mutual TLS.
+
+### Accounts, Sessions, And CSRF
+
+The default release configuration uses `type: accounts`. On first startup, bootstrap the local administrator from the machine running the listener, then use that account to sign in to the console.
+
+```yaml
+auth:
+  type: accounts
+  database: "./data/oxidns-next-auth.db"
+  bootstrap_token_env: OXIDNS_NEXT_BOOTSTRAP_TOKEN
+  session_ttl_seconds: 43200
+  cookie_same_site: lax
+```
+
+`accounts` uses a persistent SQLite account store and opaque session cookies. Passwords are stored as Argon2 hashes. The browser receives an HttpOnly cookie and the session response includes a CSRF token. Protected requests other than `GET`, `HEAD`, and `OPTIONS` must also send `X-CSRF-Token`.
+
+When the account database is empty, only a direct loopback request whose peer, Host, and Origin are all local may create the first administrator without a token. Reverse-proxy requests (even when the proxy connects from `127.0.0.1`) and remote bootstrap must submit a bootstrap token. Inject it through `bootstrap_token_env` and remove that environment variable after initialization. Inject OIDC client secrets through `client_secret_env` as well. Never put administrator passwords, bootstrap tokens, OIDC client secrets, or session tokens in YAML or browser storage.
+
+Main authentication routes:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/auth/methods` | Report enabled methods and whether bootstrap is required |
+| `GET /api/auth/session` | Return the current session, user, and CSRF token |
+| `POST /api/auth/bootstrap` | Create the first local administrator |
+| `POST /api/auth/login` | Local password login; returns a second-step challenge when TOTP is enabled |
+| `POST /api/auth/login/totp` | Complete the TOTP second step |
+| `POST /api/auth/logout` | Revoke the current session; requires the CSRF token |
+| `PUT /api/auth/password` | Verify the current password and change the local password |
+| `GET /api/auth/security` | Return TOTP, passkeys, and linked OIDC identities |
+| `POST /api/auth/totp/begin` / `confirm` | Bind and confirm TOTP; confirmation returns one-time recovery codes |
+| `DELETE /api/auth/totp` | Disable TOTP after password and second-factor verification |
+| `POST /api/auth/passkeys/register/begin` / `finish` | Register a passkey |
+| `POST /api/auth/passkeys/login/begin` / `finish` | Sign in with a passkey |
+| `POST /api/auth/oidc/start` | Obtain the OIDC authorization URL; the JSON body may include `return_to`, and the callback is `/api/auth/oidc/callback` |
+
+Local password login example:
+
+```bash
+curl -i -c cookies.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"your-password"}' \
+  http://127.0.0.1:9088/api/auth/login
+```
+
+Use the returned `csrf_token` for subsequent mutations:
+
+```bash
+curl -b cookies.txt \
+  -H 'X-CSRF-Token: <csrf_token>' \
+  -X POST http://127.0.0.1:9088/api/reload
+```
+
+<Admonition type="note" title="Legacy Basic migration">
+
+`type: basic` exists only to migrate an upstream configuration. On first startup, its username and password are imported into the account store, and the YAML credentials are ignored afterward. New deployments should use `type: accounts`. After migration, remove the plaintext password from configuration.
+
+</Admonition>
+
+### Static WebUI Files
+
+The management API can serve an external WebUI static directory. The WebUI is mounted at `/`, and management API routes are under `/api/*`:
+
+```yaml
+api:
+  http:
+    listen: "0.0.0.0:9199"
+    webui:
+      root: "/etc/oxidns-next/webui"
+      index: "index.html"
+```
+
+After enabling it, open `http://server:9199/` for the WebUI. The WebUI uses same-origin `/api` requests to reach the backend. Static files can be read publicly, while protected `/api/*` endpoints still require an account session and keep the management API CORS behavior. If `webui.root` is relative, it resolves against OxiDNS Next `-d/--working-dir`, not the configuration file directory. See [WebUI Deployment](webui.md) for the full configuration, build steps, and standalone nginx example.
+
+### CORS / WebUI Cross-Origin Access
+
+With authentication disabled, the management API infers WebUI CORS behavior from `api.http.listen`:
+
+* When listening on `0.0.0.0` or `[::]`, it returns `Access-Control-Allow-Origin: *`.
+* When listening on a specific IP, it allows WebUI origins on the same host without constraining the WebUI port. For example, if the API listens on `192.168.1.10:8080`, both `http://192.168.1.10:3000` and `http://192.168.1.10:5173` are allowed.
+* When listening on `127.0.0.1` or `[::1]`, `localhost` is also allowed.
+
+Once authentication is configured, the service does not use that permissive inference. A same-origin WebUI needs no CORS rule; a cross-origin WebUI carrying the session cookie must configure exact `cors.allowed_origins` entries:
+
+```yaml
+api:
+  http:
+    listen: "0.0.0.0:8080"
+    cors:
+      allowed_origins:
+        - "http://localhost:3000"
+        - "http://192.168.1.100:3000"
+```
+
+When configured explicitly, `allowed_origins` is matched exactly against the browser's `Origin` header. Use `"*"` to allow any origin, but browsers will not accept credentialed cross-origin requests with a wildcard origin, so it cannot be used for account sessions.
+
+For a genuinely cross-site WebUI, use HTTPS, an exact `allowed_origins` entry, and `auth.cookie_same_site: none`; `SameSite=None` requires a Secure cookie. Same-origin and same-site deployments should keep the default `lax` policy.
+
+## Route Layout
+
+API routes fall into three groups:
+
+* Global routes
+  * For example `/api/healthz` and `/api/control`
+* Plugin routes
+  * Uniform format: `/api/plugins/<plugin_tag>/<subpath>`
+* Observability routes
+  * For example `/api/metrics`
+
+## Built-In Health Endpoints
+
+### `GET /api/healthz`
+
+Purpose:
+
+* Checks only whether the API listener has been established.
+
+Responses:
+
+* `200 OK`: `ok`
+* `503 Service Unavailable`: `not_listening`
+
+### `GET /api/readyz`
+
+Purpose:
+
+* Checks whether plugin initialization and server startup are complete.
+
+Responses:
+
+* `200 OK`: `ready`
+* `503 Service Unavailable`: `not_ready`
+
+### `GET /api/health`
+
+Purpose:
+
+* Returns JSON health details.
+
+Example shape:
+
+```json
+{
+  "status": "ok",
+  "version": "x.y.z",
+  "build_bundle": "full",
+  "uptime_ms": 12345,
+  "checks": {
+    "api": "ok",
+    "plugin_init": "ok",
+    "server_startup": "ok"
+  },
+  "plugins": {
+    "total": 12,
+    "servers": 4
+  }
+}
+```
+
+`build_bundle` is the primary build bundle of the running binary: `minimal`, `standard`, `full`, or `custom`. Use `GET /api/build` when you need the full feature and plugin capability snapshot.
+
+## Build Capability Endpoint
+
+### `GET /api/build`
+
+Purpose:
+
+* Returns the package version, compiled feature bundle, enabled public Cargo features, and plugin types compiled into the running binary.
+* The WebUI uses this endpoint to decide whether the current build supports each plugin kind and disables plugin entries that were not compiled in.
+
+Example response:
+
+```json
+{
+  "ok": true,
+  "build": {
+    "version": "1.1.4",
+    "bundle": "standard",
+    "enabled_bundles": ["standard"],
+    "enabled_features": [
+      "standard",
+      "api",
+      "metrics",
+      "server-dot",
+      "server-doh"
+    ],
+    "supported_plugins": {
+      "servers": ["tcp_server", "udp_server"],
+      "executors": ["cache", "fallback", "forward", "sequence"],
+      "matchers": ["has_resp", "qname", "qtype"],
+      "providers": ["domain_set", "ip_set"]
+    }
+  }
+}
+```
+
+Field notes:
+
+* `version`
+  * Cargo package version.
+* `bundle`
+  * Primary bundle for this binary: `minimal`, `standard`, `full`, or `custom`.
+* `enabled_bundles`
+  * Bundle features explicitly enabled at compile time. The default `full` build usually includes both `standard` and `full`.
+* `enabled_features`
+  * Enabled public Cargo features. Internal `_` features are intentionally omitted.
+* `supported_plugins`
+  * Plugin types registered in the current binary, grouped into `servers`, `executors`, `matchers`, and `providers`.
+
+## Built-In Control Endpoints
+
+### `GET /api/control`
+
+Purpose:
+
+* Returns the current process control-plane state.
+
+The payload includes:
+
+* Running state
+* Uptime
+* Active config path
+* Whether shutdown has been requested
+* Reload status snapshots
+
+### `GET /api/system`
+
+Purpose:
+
+* Returns process, platform, config path, reload status, resource usage, and compiled capability summary for the running binary.
+
+The payload includes:
+
+* `version`
+  * Cargo package version.
+* `build`
+  * Same build capability object as the `build` field returned by `GET /api/build`.
+* `os` / `arch`
+  * Current runtime platform.
+* `uptime_ms`
+  * Process uptime.
+* `config_path`
+  * Active config file path.
+* `reload`
+  * Reload status snapshot.
+* `process_cpu_percent` / `process_memory_mb` / `system_memory_total_mb`
+  * Process and system resource usage information.
+
+### `POST /api/shutdown`
+
+Purpose:
+
+* Requests graceful shutdown.
+
+Response:
+
+* `202 Accepted`
+
+### `POST /api/reload`
+
+Purpose:
+
+* Requests a config reload and reinitializes all plugins.
+
+Responses:
+
+* `202 Accepted`
+  * The request has been accepted.
+* `409 Conflict`
+  * A reload is already `pending` or `in_progress`.
+
+### `GET /api/reload/status`
+
+Purpose:
+
+* Returns the status of the most recent reload attempt.
+
+Fields include:
+
+* `status`
+  * `idle`
+  * `pending`
+  * `in_progress`
+  * `ok`
+  * `failed`
+* `pending`
+* `in_progress`
+* `last_started_ms`
+* `last_completed_ms`
+* `last_success_ms`
+* `last_error`
+
+## Config Check Endpoints
+
+### `GET /api/config`
+
+Purpose:
+
+* Reads the config file referenced by the current startup options.
+* Returns the raw YAML text, config path, content version, and file update time.
+* Does not expand environment variable placeholders; `content` matches the file on disk.
+
+Example response:
+
+```json
+{
+  "ok": true,
+  "path": "/etc/oxidns-next/config.yaml",
+  "format": "yaml",
+  "content": "plugins:\n  - tag: forward\n    type: forward\n",
+  "version": "sha256-hex",
+  "updated_at_ms": 1760000000000
+}
+```
+
+### `PUT /api/config`
+
+Purpose:
+
+* Saves the full YAML config file.
+* Runs the same validation as `POST /api/config/validate` before writing by default.
+* Can request an application-level reload after a successful save.
+* Writes the original request text, not the expanded values of `${VAR}` placeholders.
+
+Request body:
+
+```json
+{
+  "format": "yaml",
+  "content": "plugins:\n  - tag: debug_main\n    type: debug_print\n",
+  "base_version": "sha256-hex",
+  "validate": true,
+  "reload": false
+}
+```
+
+Responses:
+
+* `200 OK`
+  * The config was saved. The response includes the new version, plugin count, and init order.
+* `400 Bad Request`
+  * The YAML cannot be parsed, validation failed, or `format` is not `yaml`.
+* `409 Conflict`
+  * `base_version` does not match the current file version, or a reload was requested while another reload is already running.
+
+### `GET /api/config/check`
+
+Purpose:
+
+* Validates the config file at the current config path.
+* Expands environment variable placeholders in memory for validation, without modifying the file on disk.
+
+Good fit:
+
+* Check whether the on-disk config parses correctly and passes plugin dependency validation.
+
+### `POST /api/config/validate`
+
+Purpose:
+
+* Validates YAML config text sent directly in the request body.
+* Also accepts the JSON envelope used by `PUT /api/config`.
+* Expands environment variable placeholders in memory for validation, without returning or saving expanded config text.
+
+Request body requirements:
+
+* Non-empty UTF-8 YAML text; or
+* JSON: `{"format":"yaml","content":"...yaml..."}`
+
+Good fit:
+
+* Validate a config in the control plane before writing it to disk.
+
+## Plugin Extension APIs
+
+### Unified Format
+
+```
+/api/plugins/<plugin_tag>/<route>
+```
+
+<Admonition type="note" title="Notes">
+
+* A few plugins also expose prefix routes. For example, `query_recorder` uses `/api/plugins/<tag>/records/<id>`.
+
+</Admonition>
+
+### cache
+
+#### `GET /api/plugins/<cache_tag>/entries`
+
+Reads cache entries with pagination.
+
+Query parameters:
+
+* `limit`: Page size. Defaults to `100`, maximum `500`.
+* `cursor`: Pagination cursor.
+* `qname`: Case-insensitive substring filter for the query domain in the cache key.
+
+#### `POST /api/plugins/<cache_tag>/flush`
+
+Clears the cache.
+
+### provider
+
+#### `POST /api/plugins/<provider_tag>/reload`
+
+Purpose:
+
+* Reloads that provider's internal snapshot with the same configuration it used at startup.
+* Does not rebuild unrelated plugins and does not change provider tags, dependency topology, or config structure.
+
+Responses:
+
+* `200 OK`
+  * The provider reload succeeded.
+* `400 Bad Request`
+  * The provider does not exist, is not a live provider, or returned an error while reloading.
+
+Good fit:
+
+* Refreshing only the affected `domain_set`, `ip_set`, `geosite`, `geoip`, or `adguard_rule` provider after downloading new rule files.
+* Avoiding the blast radius of an application-wide `POST /api/reload`.
+
+<Admonition type="note" title="Notes">
+
+* When the change also updates `config.yaml`, provider topology, the plugin list, or other non-provider structures, `POST /api/reload` is still required.
+
+</Admonition>
+
+#### `GET /api/plugins/<cache_tag>/dump`
+
+Exports a cache dump.
+
+#### `POST /api/plugins/<cache_tag>/load_dump`
+
+Imports a cache dump.
+
+### reverse_lookup
+
+#### `GET /api/plugins/<tag>?ip=<ip_addr>`
+
+Looks up the domain cached for an IP address.
+
+Example:
+
+```
+GET /api/plugins/reverse_lookup_main?ip=8.8.8.8
+```
+
+Responses:
+
+* Hit: domain text, usually a fully-qualified domain name
+* Miss: empty response body
+* Invalid parameter: `400 Bad Request`
+
+### query_recorder
+
+These endpoints use the same request and response shapes for SQLite, PostgreSQL, and MySQL. When `query_recorder.args.api_cache` is configured, successful record-list, detail, and statistics responses may be served briefly from Redis; an unavailable or invalid cache falls through to the SQL database.
+
+#### `GET /api/plugins/<tag>/records`
+
+Returns lightweight record summaries ordered by `created_at_ms` descending. It omits `steps` and the full DNS RR arrays. `answer_preview` contains at most four short answers so the list can show resolved IP, CNAME, and similar values directly; use the detail endpoint for the complete response.
+
+Query parameters:
+
+* `cursor=<created_at_ms>:<id>`
+  * Continue pagination after the last row from the previous page.
+* `limit=<n>`
+  * Default `100`, maximum `500`.
+* `since_ms=<unix_ms>`
+  * Only return rows at or after this timestamp.
+* `until_ms=<unix_ms>`
+  * Only return rows at or before this timestamp.
+* `qname=<text>`
+  * Case-insensitive substring match against request question names.
+* `client_ip=<text>`
+  * Case-insensitive substring match against the client IP string; IPv4/IPv6 fragments are accepted.
+* `qtype=<type>`
+  * Exact match against request question type.
+* `rcode=<rcode>`
+  * Exact match against response code.
+* `status=all|error|has_response|no_response`
+  * Filter by recorder row status.
+
+`client_ip` is the transport peer observed by the DNS server. If record lists or `/stats/top_clients` show only `127.0.0.1`, the queries are usually passing through a local forwarder first, such as systemd-resolved, dnsmasq, AdGuardHome, dae, or clash. Check the deployment chain, point clients directly at OxiDNS Next, or configure a trusted `src_ip_header` for HTTP/DoH reverse-proxy deployments.
+
+Responses:
+
+* `200 OK`
+  * JSON shaped like:
+
+```json
+{
+  "ok": true,
+  "next_cursor": "1713510000123:42",
+  "records": [
+    {
+      "id": 42,
+      "created_at_ms": 1713510000123,
+      "elapsed_ms": 12,
+      "request_id": 1234,
+      "client_ip": "192.0.2.10",
+      "questions_json": [
+        { "name": "www.example.com.", "qtype": "A", "qclass": "IN" }
+      ],
+      "error": null,
+      "has_response": true,
+      "rcode": "NoError",
+      "answer_count": 1,
+      "authority_count": 0,
+      "additional_count": 0,
+      "answer_preview": [
+        {
+          "name": "www.example.com.",
+          "rr_type": "A",
+          "payload_text": "192.0.2.1",
+          "truncated": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### `GET /api/plugins/<tag>/records/<id>`
+
+Returns one full record plus its `steps` array. The full record includes request/response flags, EDNS data, and the `answers_json`, `authorities_json`, `additionals_json`, and `signature_json` RR arrays.
+
+Responses:
+
+* `200 OK`
+  * JSON containing a `record` object. Full record fields live directly on that object and `record.steps` holds path events.
+* `404 Not Found`
+  * The record does not exist.
+
+#### `DELETE /api/plugins/<tag>/records`
+
+Clears all persisted query-history rows and `steps` path events for the current recorder. The operation first flushes the background writer queue, deletes this recorder's rows from the selected SQL backend, and clears the in-memory tail and matching Redis API-cache namespace.
+
+Responses:
+
+* `200 OK`
+  * JSON shaped like:
+
+```json
+{
+  "ok": true,
+  "cleared_records": 128
+}
+```
+
+#### `GET /api/plugins/<tag>/stats/plugins`
+
+Aggregates plugin hit information from recorded path events.
+
+Query parameters:
+
+* `since_ms=<unix_ms>`
+* `until_ms=<unix_ms>`
+* `kind=matcher|executor|builtin|all`
+* Same as `/records`, supports `qname`, `client_ip`, `qtype`, `rcode`, and `status` filters.
+
+Response fields:
+
+* `kind`
+* `tag`
+* `checked`
+* `matched`
+* `executed`
+* `query_total`
+* `query_share`
+
+#### `GET /api/plugins/<tag>/stats/top_clients`
+
+Aggregates query counts by client IP.
+
+Query parameters:
+
+* `limit=<n>`
+  * Number of buckets to return. Defaults to `20`. The backend no longer enforces a `200` cap; large values increase database sorting and response-size cost.
+* Same as `/records`, supports `since_ms`, `until_ms`, `qname`, `client_ip`, `qtype`, `rcode`, `status`, and `matcher_tag` filters.
+
+Response fields:
+
+* `sample_size`
+* `rows[].key`
+* `rows[].count`
+* `rows[].share`
+
+#### `GET /api/plugins/<tag>/stats/top_qnames`
+
+Aggregates query counts by question name. Query parameters and response fields match `/stats/top_clients`.
+
+#### `GET /api/plugins/<tag>/stats/qtype`
+
+Aggregates distribution by QTYPE. Supports the same time range and filter parameters as `/records`, and returns `sample_size` plus `rows[].key/count/share`.
+
+#### `GET /api/plugins/<tag>/stats/rcode`
+
+Aggregates distribution by response code or special status bucket. Supports the same time range and filter parameters as `/records`, and returns `sample_size` plus `rows[].key/count/share`.
+
+#### `GET /api/plugins/<tag>/stats/latency`
+
+Returns latency summary values, histogram buckets, and slow-query ranking.
+
+Query parameters:
+
+* `slow_limit=<n>` or `limit=<n>`
+  * Number of slow-query rows to return. Defaults to `20`. The backend no longer enforces a `200` cap.
+* Same as `/records`, supports time range and filter parameters.
+
+#### `GET /api/plugins/<tag>/stats/timeseries`
+
+Aggregates query trends into time buckets.
+
+Query parameters:
+
+* `bucket=minute|hour|day|month`
+* `buckets=<n>`
+  * Number of buckets to return. Defaults to `60`, maximum `720`.
+* Same as `/records`, supports time range and filter parameters.
+
+Buckets are aligned to UTC. Month buckets follow calendar months, including leap years; response `bucket_ms=0` denotes variable month lengths. Each point's `bucket_ms` is always its start Unix timestamp in milliseconds. Response `since_ms` / `until_ms` report the effective query bounds. The default end is now; `buckets` bounds the most recent bucket count and empty buckets are zero-filled. Trends aggregate all retained records in the selected range, without the 10,000-record sampling cap. Mean latency is weighted and P95 uses the nearest rank.
+
+The WebUI defaults to 24 hours and supports 1 hour / 24 hours / 7 days / 30 days / 12 calendar months, using minute / hour / day / day / month buckets. Use the slider or Ctrl + wheel to zoom and drag to pan. Empty latency buckets remain gaps; counts are zero. History depends on retention: set `retention_days` to at least 366 in advance for a full year. Already deleted records cannot be reconstructed.
+
+#### `GET /api/plugins/<tag>/stream`
+
+Streams newly written records over SSE.
+
+Query parameters:
+
+* `tail=<n>`
+  * Replay the most recent `n` records from the in-memory tail first, then continue streaming.
+
+<Admonition type="note" title="Notes">
+
+* `event: record` uses the full `RecordDetail` JSON as `data`.
+* Heartbeat comment frames are sent periodically to keep the connection alive.
+* Clients should send `Accept: text/event-stream` and tolerate heartbeat frames, error events, empty payloads, and brief reconnects.
+
+</Admonition>
+
+## Prometheus Metrics
+
+### `GET /api/metrics`
+
+This endpoint is registered when the API is enabled. It is the single Prometheus text endpoint; plugins do not expose separate stats/metrics HTTP endpoints.
+
+Current exported metrics include:
+
+* `query_total`
+* `query_error_total`
+* `query_inflight`
+* `query_latency_count`
+* `query_latency_sum_ms`
+* `cache_lookup_total`
+* `cache_hit_total`
+* `cache_miss_total`
+* `cache_expired_total`
+* `cache_insert_total`
+* `cache_skip_total`
+* `cache_lazy_refresh_total`
+* `cache_entry_count`
+* `forward_query_total`
+* `forward_success_total`
+* `forward_error_total`
+* `forward_timeout_total`
+* `forward_latency_count`
+* `forward_latency_sum_ms`
+* `forward_upstream_query_total`
+* `forward_upstream_success_total`
+* `forward_upstream_error_total`
+* `forward_upstream_timeout_total`
+* `forward_upstream_latency_count`
+* `forward_upstream_latency_sum_ms`
+* `fallback_primary_total`
+* `fallback_primary_error_total`
+* `fallback_secondary_total`
+* `blackhole_block_total`
+* `hosts_hit_total`
+* `hosts_miss_total`
+* `ratelimit_allowed_total`
+* `ratelimit_rejected_total`
+* `server_request_total`
+* `server_completed_total`
+* `server_controlled_total`
+* `server_failed_total`
+* `server_inflight`
+* `server_latency_count`
+* `server_latency_sum_ms`
+* `ipset_entries_total`
+* `ipset_dropped_total`
+* `ipset_write_total`
+* `ipset_write_error_total`
+* `nftset_entries_total`
+* `nftset_dropped_total`
+* `nftset_write_total`
+* `nftset_write_error_total`
+* `ros_address_list_observe_total`
+* `ros_address_list_dropped_total`
+* `ros_address_list_sync_error_total`
+* `ros_address_list_sync_timeout_total`
+* `reverse_lookup_ptr_hit_total`
+* `reverse_lookup_ptr_miss_total`
+* `reverse_lookup_cache_insert_total`
+* `reverse_lookup_cache_entries`
+* `download_success_total`
+* `download_failure_total`
+* `download_timeout_total`
+* `http_request_dispatch_total`
+* `http_request_error_total`
+* `http_request_dropped_total`
+* `script_run_total`
+* `script_success_total`
+* `script_error_total`
+* `script_timeout_total`
+* `reload_trigger_total`
+* `reload_error_total`
+* `reload_provider_reload_total`
+* `reload_provider_reload_error_total`
+* `cron_job_run_total`
+* `cron_job_skipped_total`
+* `cron_executor_error_total`
+
+These metrics use low-cardinality plugin-level labels such as `plugin_tag`, `name`, `kind`, `reason`, `result`, and `protocol`. `server_*` additionally carries a `protocol` label (`udp`/`tcp`/`dot`/`quic`/`doh`). `forward_upstream_*` carries an `upstream` label whose value is the upstream tag (or its resolved address when no tag is configured); since the upstream set is fixed at startup and bounded, this stays a low-cardinality dimension. High-cardinality values such as qname or client IP are intentionally excluded from the generic metrics layer; use `query_recorder` when per-query detail is needed.
+
+## Config Reference
+
+### Minimal Management Plane
+
+```yaml
+api:
+  http: "127.0.0.1:9088"
+```
+
+Good fit:
+
+* Local operations
+* Process self-checks
+* Metrics scraping
+
+### Protected Control Plane
+
+```yaml
+api:
+  http:
+    listen: "0.0.0.0:9443"
+    ssl:
+      cert: "/etc/oxidns-next/api.crt"
+      key: "/etc/oxidns-next/api.key"
+    auth:
+      type: accounts
+      database: "./data/oxidns-next-auth.db"
+      bootstrap_token_env: OXIDNS_NEXT_BOOTSTRAP_TOKEN
+      session_ttl_seconds: 43200
+```
+
+Good fit:
+
+* Remote control
+* Integration with external operations platforms
+
+### Mutual-TLS Control Plane
+
+```yaml
+api:
+  http:
+    listen: "0.0.0.0:9443"
+    ssl:
+      cert: "/etc/oxidns-next/api.crt"
+      key: "/etc/oxidns-next/api.key"
+      client_ca: "/etc/oxidns-next/client-ca.crt"
+      require_client_cert: true
+```
+
+Good fit:
+
+* Strictly controlled automation systems
+* Multi-tenant or high-sensitivity operational environments

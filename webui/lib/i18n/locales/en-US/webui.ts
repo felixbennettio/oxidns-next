@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Sven Shi
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
 import { zhCNWebui } from "../zh-CN/webui";
 import type { LocaleResourceShape } from "../../types";
 
@@ -54,6 +59,7 @@ export const enUSWebui = {
     time: "Time",
     hour: "Hour",
     minute: "Minute",
+    second: "Second",
     now: "Now",
   },
   shell: {
@@ -150,6 +156,10 @@ export const enUSWebui = {
     emptyConfigItems: "No config items yet. Click below to add one.",
     addConfigItem: "Add config item",
     selectPlaceholder: "Select",
+    examplePlaceholder: "Example: {value}",
+    configExampleLabel: "Example",
+    restoreDefaultValue: "Restore default: {value}",
+    clearConfigValue: "Clear explicit value",
     configHelpLabel: "{label} configuration help",
     arraySyntaxValue: "Value",
     arraySyntaxPlugin: "Plugin",
@@ -368,6 +378,23 @@ export const enUSWebui = {
     paramOptional: "Parameter (optional)",
     notCompiled: "Not compiled",
   },
+  download: {
+    title: "Download files",
+    download: "Download",
+    downloadAll: "Download all",
+    downloading: "Downloading…",
+    loading: "Loading downloads…",
+    empty: "No files to download",
+    loadFailed: "Failed to load downloads",
+    runFailed: "Download request failed",
+    busy: "A download is already running. Try again shortly.",
+    success: "Download complete: {count} succeeded",
+    partialFailure:
+      "Download finished: {succeeded} succeeded, {failed} failed. See logs for details.",
+    runtimeHint:
+      "This is the live download list. Downloads replace target files; reload the relevant providers separately to refresh rules.",
+    retry: "Refresh list",
+  },
   cron: {
     yamlMustBeObject: "Cron config must be a YAML object",
     taskTab: "Tasks",
@@ -395,6 +422,21 @@ export const enUSWebui = {
     createDepsBtn: "Create dependency plugin",
     arrangement: "Cron task scheduling",
     taskCount: "Tasks",
+    runNow: "Run now",
+    runStarting: "Starting",
+    runExecuting: "Running",
+    runCompleted: "Completed",
+    runBusy: 'Job "{name}" is already running',
+    runNotFound: 'Job "{name}" no longer exists; refresh the config and retry',
+    runUnavailable: 'Job "{name}" is temporarily unavailable',
+    runStartUnconfirmed: 'Could not confirm whether job "{name}" started',
+    runPartialFailure:
+      'Job "{name}" finished with {count} executor failures; check the logs',
+    runExecutionFailed: 'Job "{name}" failed; check the logs',
+    runCancelled: 'Job "{name}" was cancelled',
+    runStatusLost: 'Lost the run status for job "{name}"; check the logs',
+    runStatusSyncFailed:
+      "Failed to sync cron job status; retrying automatically",
   },
   dynamicDomainSet: {
     ruleFileLabel: "Rule file",
@@ -480,6 +522,20 @@ export const enUSWebui = {
     responseRecordsTooltip: "Answer / Authority / Additional",
   },
   cache: {
+    answerIpLabel: "Answer IP (exact match)",
+    selectedCount: "{count} selected",
+    allMatchingCount: "All matches, approximately {count} entries",
+    selectAllMatching: "Select all matches",
+    clearSelection: "Clear selection",
+    deleteSelected: "Delete selected",
+    deletedResult: "Deleted {count} cache entries",
+    selectLoaded: "Select all loaded entries",
+    selectEntry: "Select {domain} {recordType} cache entry",
+    deleteSelectedDesc:
+      'Delete {count} selected cache entries from plugin "{tag}"? QNAME contains: {qname}; answer IP: {ip}. This cannot be undone.',
+    deleteMatchingDesc:
+      'Delete all matching cache entries from plugin "{tag}" (approximately {count}), including unloaded entries? QNAME contains: {qname}; answer IP: {ip}. The actual count is determined at execution. This cannot be undone.',
+
     cardDescription:
       "View cache entries. Flush, export, or import cache data as needed.",
     capacityLabel: "Capacity",
@@ -581,8 +637,14 @@ export const enUSWebui = {
       'This will delete all persisted query records and execution path events for plugin "{tag}", and clear the in-memory tail. This action cannot be undone.',
     keywordFilter: "Domain or client IP",
     keywordPlaceholder: "example.com / 192.168 / ::1",
-    qnameFilter: "QNAME contains",
-    clientIpFilter: "Client IP contains",
+    containsMatch: "Contains",
+    exactMatch: "Exact",
+    textMatchMode: "Match mode for {field}",
+    matcherFilterHint:
+      "Filter by exact matcher tag to show matching queries. Historical matcher tags can also be entered.",
+    matcherFilterPlaceholder: "Enter a matcher tag",
+    qnameFilter: "QNAME",
+    clientIpFilter: "Client IP",
     statusFilter: "Status",
     startTimeFilter: "Start",
     startTimePlaceholder: "Start time",
@@ -602,19 +664,32 @@ export const enUSWebui = {
     recordCountAria: "Records info",
     loadingRecords: "Loading query records...",
     noRecords: "No query records",
+    viewMatchingRecords: "View matching query records",
+    specialRcodeFilter: "Response category: {value}",
+    clearScopeFilter: "Remove this filter",
+    rcodeUnknown: "No response code",
+    limitedStatistics: "Latest records only",
+    limitedStatisticsHelp:
+      "The interval contains more than {count} records. Statistics use only the latest {count} and do not cover the full interval.",
+    matcherCoverageColumn: "Query coverage",
+    matcherHitRateHelp:
+      "Match evaluations ÷ check evaluations. A query may check the same matcher more than once.",
+    matcherCoverageHelp:
+      "Queries passing through this matcher ÷ queries included in statistics, including non-matches. Coverage can overlap across matchers. Clicking shows matching queries.",
+    anomalyTotal: "{count} anomalies",
+    anomalyMarkersHelp:
+      "Red dots mark intervals containing anomalies: execution errors, missing responses, or SERVFAIL, counted exclusively. NXDOMAIN and REFUSED are excluded.",
     matcherStatsTitle: "Matcher hit rate",
     matcherColumn: "Matcher",
-    sampleCount: "{count} samples",
+    sampleCount: "{count} records included",
     topCount: "Top {count}",
     matcherCount: "{count} matchers",
-    clearMatcherFilterTitle: "Clear selected matcher filter",
-    selectedMatcher: "Filtered: {matcher}",
     checkedColumn: "Checks",
     hitColumn: "Hits",
     hitRateColumn: "Hit rate",
     queryShareColumn: "Query share",
     clickToCancelFilter: "Click to cancel filter",
-    clickToFilter: "Click to filter queries matching this matcher",
+    clickToFilter: "Click to view query records matching this matcher",
     loadingBadge: "Loading",
     selectedBadge: "Selected",
     loadingMatcherStats: "Loading hit rate...",
@@ -622,9 +697,52 @@ export const enUSWebui = {
     rangePreset10m: "Last 10 minutes",
     rangePreset1h: "Last 1 hour",
     rangePreset24h: "Last 24 hours",
-    rangePresetAll: "All",
+    confirmRange: "Confirm",
+    aggregationLimitCompact: "Up to 10,000 records · Maximum 24 hours",
+    rangeShort: "The interval must be at least one second.",
+    rangeFuture: "The end time cannot be in the future.",
+    previousDay: "Move the entire window back one day",
+    nextDay: "Move the entire window forward one day",
+    jumpDate: "Jump to date",
+    jumpDateHint:
+      "Change the end date while keeping the local end time and window duration.",
+    returnNow: "Back to now",
+    fitTimeline: "Fit interval (adjust the scale only)",
+    windowDuration: "Duration",
+    selectedWindow: "Selected interval",
+    timelineDataCoverage: "Sample coverage",
+    moveWindow: "Move the entire time window",
+    moveWindowHint:
+      "Drag or use arrow keys to move the window. Shift + arrow moves ten steps.",
+    adjustingRange: "Adjusting",
+    aggregationLimit:
+      "Each statistic uses at most the latest 10,000 query records within the selected interval.",
+    rangeRequired: "Select valid start and end times.",
+    rangeOrder: "The start time must be earlier than the end time.",
+    rangeSpan: "The interval must not exceed 24 hours.",
+    selectedRange: "Selected interval: {start} to {end}",
+    coverageRange: "Statistics cover: {start} to {end}",
+    bucketSeconds: "Interval: {count} seconds",
+    bucketMinutes: "Interval: {count} minutes",
+    bucketHours: "Interval: {count} hours",
+    bucketDays: "Interval: {count} days",
+    partialBucket: "Partial interval",
+    anomalySeries: "Anomalous records",
+    avgLatencySeries: "Average latency (ms)",
+    countsChartTitle: "Records and anomalies",
+    latencyChartTitle: "Latency trend",
+    executionErrorsMetric: "Execution errors",
+    noResponseMetric: "No response",
+    servfailMetric: "SERVFAIL",
+    bucketRecordsTitle: "Query records in this interval",
+    bucketRecordsHint:
+      "Shows query records in the intersection of this interval and the selected range.",
+    partialBucketRecordsHint:
+      "Statistics cover only part of this interval. If the record limit was reached, the list may contain more records than the chart count.",
+    viewBucketRecords: "Click to view records in this interval",
     insightsViewTitle: "Aggregate view",
-    insightsIndependent: "Independent from query record filters",
+    insightsIndependent: "Independent from the Query records tab filters",
+    matchersTab: "Matcher",
     clientsTab: "Clients",
     domainsTab: "Domains",
     latencyTab: "Latency",
@@ -657,7 +775,7 @@ export const enUSWebui = {
     bucketSizeHour: "Bucket: 1 hour",
     byMinuteOption: "By minute",
     byHourOption: "By hour",
-    totalQueriesSeries: "Total",
+    totalQueriesSeries: "Query records",
     errorSeries: "Errors",
     loadingTrend: "Loading trend...",
     detailTitle: "Query #{id}",
@@ -703,6 +821,18 @@ export const enUSWebui = {
     restartDialogDesc:
       "The running service will be replaced with a new process. DNS resolution will be briefly interrupted and all in-memory state (such as cache) will be cleared. The config will be saved to disk before the restart is triggered.",
     confirmRestart: "Confirm restart",
+  },
+  configPatch: {
+    title: "This edit cannot be applied losslessly",
+    description:
+      "The selected YAML structure cannot be changed safely while preserving all of its source formatting. Review the smallest local replacement in the YAML editor, or force the replacement and save it now. The rest of the file will remain unchanged.",
+    affectedPath: "Affected path: {path}",
+    review: "Review in YAML editor",
+    force: "Force local replacement",
+    forceWarning:
+      "Forcing this edit rebuilds the affected section, so its comments and formatting may change.",
+    forceUnavailable:
+      "A bounded, valid local replacement could not be generated. Edit this path manually in the YAML editor.",
   },
   configEditor: {
     title: "Config File Editor",

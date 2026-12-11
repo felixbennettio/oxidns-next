@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2025 ripset contributors
+// SPDX-FileCopyrightText: 2026 Sven Shi
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! End-to-end integration tests against a live Linux kernel.
 //!
 //! All tests are gated on `target_os = "linux"` and marked `#[ignore]` so
@@ -27,7 +31,33 @@ use oxidns_next_ripset::{
     nftset_list_tables, nftset_test,
 };
 
-/// Smoke test for OxiDNS Next's primary nftset use case: add /32 entries to a
+/// A failed GETSET must preserve the public error classification for addresses
+/// and CIDRs instead of assuming a set without interval support.
+#[test]
+#[ignore]
+fn nftset_missing_set_preserves_operation_errors() {
+    ensure_nft_available();
+    let table = unique_name("oxi_nft_missing");
+    let _g = NftCleanup::new("ip", &table);
+    run_nft(&["add", "table", "ip", &table]);
+    for entry in [
+        IpEntry::new("192.0.2.1".parse().unwrap()),
+        IpEntry::new_cidr("192.0.2.0/24".parse().unwrap()),
+    ] {
+        let result = nftset_add("ip", &table, "missing", entry);
+        assert!(
+            matches!(&result, Err(IpSetError::SetNotFound(name)) if name == "missing"),
+            "expected SetNotFound, got {result:?}"
+        );
+        let result = nftset_del("ip", &table, "missing", entry);
+        assert!(
+            matches!(result, Err(IpSetError::ElementNotFound)),
+            "expected ElementNotFound, got {result:?}"
+        );
+    }
+}
+
+/// Smoke test for OxiDNS's primary nftset use case: add /32 entries to a
 /// `flags interval` ipv4 set under the `ip` family. Mirrors the exact
 /// shape of the proxy_set configuration from issues #122 / #127.
 #[test]

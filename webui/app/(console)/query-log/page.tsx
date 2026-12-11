@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAppStore } from "@/lib/store";
+import { aggregationRecordFilters, presetWindow } from "@/components/plugins/kinds/query-recorder-timeseries";
+import type { QueryRecordFilters } from "@/lib/oxidns-next-api";
 import { WEBUI } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
 
@@ -69,31 +71,63 @@ export default function QueryLogPage() {
             )}
 
             {selectedTag && (
-              <Tabs defaultValue="records" className="space-y-4">
-                <TabsList>
-                  <TabsTrigger value="records" className="gap-1.5">
-                    <List className="h-3.5 w-3.5" />
-                    {t(WEBUI.queryRecorder.recordsTab)}
-                  </TabsTrigger>
-                  <TabsTrigger value="insights" className="gap-1.5">
-                    <BarChart3 className="h-3.5 w-3.5" />
-                    {t(WEBUI.queryRecorder.insightsTab)}
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent value="records" className="m-0">
-                  <QueryRecordsPanel key={selectedTag} tag={selectedTag} />
-                </TabsContent>
-                <TabsContent value="insights" className="m-0">
-                  <QueryRecorderInsightsPanel
-                    key={selectedTag}
-                    tag={selectedTag}
-                  />
-                </TabsContent>
-              </Tabs>
+              <RecorderTabs key={selectedTag} tag={selectedTag} />
             )}
           </div>
         )}
       </main>
     </div>
+  );
+}
+
+function RecorderTabs({ tag }: { tag: string }) {
+  const { t } = useI18n();
+  const [tab, setTab] = useState("records");
+  const [selection, setSelection] = useState(() => presetWindow());
+  const [insightsView, setInsightsView] = useState("timeseries");
+  const [recordSelection, setRecordSelection] = useState<{
+    filters?: QueryRecordFilters;
+    nonce: number;
+  }>({ nonce: 0 });
+
+  return (
+    <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+      <TabsList>
+        <TabsTrigger value="records" className="gap-1.5">
+          <List className="h-3.5 w-3.5" />
+          {t(WEBUI.queryRecorder.recordsTab)}
+        </TabsTrigger>
+        <TabsTrigger value="insights" className="gap-1.5">
+          <BarChart3 className="h-3.5 w-3.5" />
+          {t(WEBUI.queryRecorder.insightsTab)}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="records" className="m-0">
+        <QueryRecordsPanel
+          key={recordSelection.nonce}
+          tag={tag}
+          initialFilters={recordSelection.filters}
+          onFiltersChange={(filters) =>
+            setRecordSelection((current) => ({ ...current, filters }))
+          }
+        />
+      </TabsContent>
+      <TabsContent value="insights" className="m-0">
+        <QueryRecorderInsightsPanel
+          tag={tag}
+          selection={selection}
+          onSelectionChange={setSelection}
+          view={insightsView}
+          onViewChange={setInsightsView}
+          onSelectRecords={(kind, key) => {
+            setRecordSelection((current) => ({
+              nonce: current.nonce + 1,
+              filters: aggregationRecordFilters(kind, key, selection),
+            }));
+            setTab("records");
+          }}
+        />
+      </TabsContent>
+    </Tabs>
   );
 }

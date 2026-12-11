@@ -48,4 +48,5 @@ pub(crate) mod resolver;
 ))]
 pub mod tls_config;
 pub mod transport;
+pub(crate) mod udp_socket;
 pub mod upstream;

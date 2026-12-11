@@ -21,7 +21,7 @@ use crate::infra::clock::AppClock;
 use crate::infra::error::{DnsError, Result};
 
 #[cfg(any(feature = "storage-redis", test))]
-const CACHE_KEY_SCHEMA_VERSION: &str = "v1";
+const CACHE_KEY_SCHEMA_VERSION: &str = "v2";
 #[cfg(feature = "storage-redis")]
 const CACHE_PAYLOAD_VERSION: u8 = 1;
 #[cfg(feature = "storage-redis")]

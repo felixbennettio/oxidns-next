@@ -9,6 +9,7 @@
 //! [`crate::infra::control`].
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -501,6 +502,11 @@ fn read_config_file_response(path: &Path) -> std::result::Result<ConfigFileRespo
     })
 }
 
+/// Serializes config saves so the version check and the write happen as one
+/// step: two concurrent PUTs would otherwise both pass against the same
+/// base_version and silently last-write-win.
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn save_config_file(
     controller: Arc<AppController>,
     request: ConfigSaveRequest,
@@ -510,8 +516,23 @@ fn save_config_file(
         return Err(ConfigSaveError::InvalidFormat(format.to_string()));
     }
 
+    let _save_guard = CONFIG_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let path = controller.config_path();
-    let current = fs::read_to_string(path).map_err(|err| {
+    // Resolve once so both the version check and atomic replacement refer to
+    // the same target, including relative symlinks and symlinked directories.
+    let target = fs::canonicalize(path).map_err(|err| {
+        ConfigSaveError::Io(format!(
+            "failed to resolve config {}: {err}",
+            path.display()
+        ))
+    })?;
+    let metadata = fs::metadata(&target).map_err(|err| {
+        ConfigSaveError::Io(format!("failed to stat config {}: {err}", path.display()))
+    })?;
+    let current = fs::read_to_string(&target).map_err(|err| {
         ConfigSaveError::Io(format!("failed to read config {}: {err}", path.display()))
     })?;
     if let Some(base_version) = request.base_version.as_deref()
@@ -533,15 +554,8 @@ fn save_config_file(
         }
     };
 
-    fs::write(path, request.content.as_bytes()).map_err(|err| {
-        ConfigSaveError::Io(format!("failed to write config {}: {err}", path.display()))
-    })?;
-
-    let saved = fs::read_to_string(path).map_err(|err| {
-        ConfigSaveError::Io(format!(
-            "failed to read saved config {}: {err}",
-            path.display()
-        ))
+    write_config_file(&target, &metadata, request.content.as_bytes()).map_err(|err| {
+        ConfigSaveError::Io(format!("failed to save config {}: {err}", path.display()))
     })?;
 
     let reload = if request.reload.unwrap_or(false) {
@@ -558,13 +572,94 @@ fn save_config_file(
         ok: true,
         path: path.display().to_string(),
         format: "yaml",
-        version: config_version(&saved),
+        version: config_version(&request.content),
         updated_at_ms: config_updated_at_ms(path),
         plugin_count: summary.plugin_count,
         init_order: summary.dependency_graph.init_order,
         reload,
         message: "configuration saved".to_string(),
     })
+}
+
+/// Stage beside the resolved target so replacement stays atomic and preserves
+/// the operator's symlinks. Never follow or truncate an existing staging path.
+/// Unix file mount points reject replacement with EBUSY and require an in-place
+/// write instead; mounting the containing directory allows atomic saves.
+fn write_config_file(path: &Path, metadata: &fs::Metadata, content: &[u8]) -> std::io::Result<()> {
+    let staging = path.with_file_name(format!(".oxidns-save-{:032x}.tmp", rand::random::<u128>()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Restrict access from creation, before any configuration secrets are
+    // written. Restore the original mode afterwards to avoid umask changes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&staging)?;
+    let outcome = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+            let staged_metadata = file.metadata()?;
+            if staged_metadata.uid() != metadata.uid() || staged_metadata.gid() != metadata.gid() {
+                // Refuse the save if ownership cannot be preserved. Changing
+                // ownership can clear mode bits, so do it before chmod.
+                fchown(&file, Some(metadata.uid()), Some(metadata.gid()))?;
+            }
+        }
+        file.set_permissions(metadata.permissions())?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        // Close before replacement for Windows as well as Unix.
+        drop(file);
+        match fs::rename(&staging, path) {
+            #[cfg(unix)]
+            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {
+                let result = write_mounted_config_file(path, metadata, content);
+                let _ = fs::remove_file(&staging);
+                result
+            }
+            result => result,
+        }
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    outcome
+}
+
+#[cfg(unix)]
+fn write_mounted_config_file(
+    path: &Path,
+    metadata: &fs::Metadata,
+    content: &[u8],
+) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    // Open the existing inode without truncating or following a new symlink.
+    // O_NONBLOCK also keeps a concurrently substituted FIFO from blocking.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+        return Err(std::io::Error::other(
+            "config file changed before in-place save; retry the save",
+        ));
+    }
+
+    tracing::warn!(
+        path = %path.display(),
+        "config mount point requires an in-place save without atomic replacement; mount the containing directory to enable atomic saves"
+    );
+    // The complete content has already been staged and synced. Keep the inode,
+    // ownership and permissions, and remove any old tail only after writing.
+    // A crash or I/O error during this fallback can still leave a partial save.
+    file.write_all(content)?;
+    file.set_len(content.len() as u64)?;
+    file.sync_all()
 }
 
 fn config_updated_at_ms(path: &Path) -> Option<u64> {
@@ -916,6 +1011,169 @@ plugins:
             rx.try_recv().expect("reload command"),
             ControlCommand::Reload
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_save_preserves_permissions_and_ownership() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        for mode in [0o600, 0o640, 0o644] {
+            fs::write(&path, valid_config_yaml()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let before = fs::metadata(&path).unwrap();
+            let (controller, _rx) = AppController::new(path.clone());
+            let content = format!("{}\n# saved\n", valid_config_yaml());
+
+            let response = save_config_file(
+                controller,
+                ConfigSaveRequest {
+                    format: None,
+                    content: content.clone(),
+                    base_version: Some(config_version(valid_config_yaml())),
+                    validate: Some(true),
+                    reload: None,
+                },
+            )
+            .unwrap();
+
+            let after = fs::metadata(&path).unwrap();
+            assert_ne!(after.ino(), before.ino());
+            assert_eq!(after.mode() & 0o7777, mode);
+            assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(response.version, config_version(&content));
+            assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_save_in_place_preserves_inode_and_file_access() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        let alias = directory.path().join("mounted-source.yaml");
+        fs::write(&path, valid_config_yaml()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        let longer = format!("{}\n# longer saved configuration\n", valid_config_yaml());
+
+        for content in [longer.as_str(), valid_config_yaml()] {
+            let before = fs::metadata(&path).unwrap();
+            write_mounted_config_file(&path, &before, content.as_bytes()).unwrap();
+
+            let after = fs::metadata(&path).unwrap();
+            assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+            assert_eq!(after.mode() & 0o7777, 0o640);
+            assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(fs::read_to_string(&alias).unwrap(), content);
+            assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_save_in_place_rejects_substituted_files_and_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        for use_symlink in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("config.yaml");
+            let replacement = directory.path().join("replacement.yaml");
+            fs::write(&path, valid_config_yaml()).unwrap();
+            fs::write(&replacement, "replacement must remain unchanged").unwrap();
+            let metadata = fs::metadata(&path).unwrap();
+
+            if use_symlink {
+                fs::remove_file(&path).unwrap();
+                symlink("replacement.yaml", &path).unwrap();
+            } else {
+                fs::rename(&replacement, &path).unwrap();
+            }
+            let result = write_mounted_config_file(&path, &metadata, b"plugins: []\n");
+
+            assert!(result.is_err());
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                "replacement must remain unchanged"
+            );
+            assert_eq!(
+                fs::symlink_metadata(&path).unwrap().is_symlink(),
+                use_symlink
+            );
+            assert_eq!(
+                fs::read_dir(directory.path()).unwrap().count(),
+                if use_symlink { 2 } else { 1 }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_save_in_place_does_not_recreate_missing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(&path, valid_config_yaml()).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        let err = write_mounted_config_file(&path, &metadata, b"plugins: []\n").unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_save_follows_relative_symlink_chain_without_replacing_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("settings")).unwrap();
+        fs::create_dir(root.join("links")).unwrap();
+        let target = root.join("settings/config.yaml");
+        fs::write(&target, valid_config_yaml()).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink("../settings/config.yaml", root.join("links/active.yaml")).unwrap();
+        let path = root.join("config.yaml");
+        symlink("links/active.yaml", &path).unwrap();
+        let (controller, _rx) = AppController::new(path.clone());
+        let content = format!("{}\n# saved through links\n", valid_config_yaml());
+
+        let response = save_config_file(
+            controller,
+            ConfigSaveRequest {
+                format: None,
+                content: content.clone(),
+                base_version: Some(config_version(valid_config_yaml())),
+                validate: Some(true),
+                reload: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_link(&path).unwrap(),
+            Path::new("links/active.yaml")
+        );
+        assert_eq!(
+            fs::read_link(root.join("links/active.yaml")).unwrap(),
+            Path::new("../settings/config.yaml")
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), content);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        assert_eq!(response.path, path.display().to_string());
+        assert_eq!(fs::read_dir(root.join("settings")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(root.join("links")).unwrap().count(), 1);
     }
 
     #[tokio::test]

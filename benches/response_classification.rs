@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Sven Shi
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::hint::black_box;
 use std::net::Ipv4Addr;
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use oxidns_next::core::response::classify_response;
+use hotpath::criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use oxidns_next::core::response::{NegativeResponseKind, ResponseDisposition, classify_response};
 use oxidns_next::proto::rdata::{A, CNAME, SOA};
 use oxidns_next::proto::{DNSClass, Message, Name, Question, RData, Rcode, Record, RecordType};
 
@@ -98,6 +101,17 @@ fn bench_response_classification(c: &mut Criterion) {
     let mut group = c.benchmark_group("response_classification");
 
     for (label, (question, response)) in &fixtures {
+        let expected = match *label {
+            "cname_only" => ResponseDisposition::IncompleteAlias,
+            "cname_nodata" => ResponseDisposition::DefinitiveNegative(NegativeResponseKind::NoData),
+            "nxdomain" => ResponseDisposition::DefinitiveNegative(NegativeResponseKind::NxDomain),
+            _ => ResponseDisposition::CompletePositive,
+        };
+        assert_eq!(
+            classify_response(response, Some(question)),
+            expected,
+            "invalid fixture: {label}"
+        );
         group.bench_function(BenchmarkId::from_parameter(label), |b| {
             b.iter(|| {
                 let disposition = classify_response(black_box(response), Some(black_box(question)));
@@ -110,4 +124,5 @@ fn bench_response_classification(c: &mut Criterion) {
 }
 
 criterion_group!(response_classification, bench_response_classification);
-criterion_main!(response_classification);
+// The library's #[hotpath::main] already installs the counting allocator.
+criterion_main!(allocator = none; response_classification);

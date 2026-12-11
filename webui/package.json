@@ -37,6 +37,7 @@
     "radix-ui": "latest",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
+    "recharts": "2.15.4",
     "shadcn": "latest",
     "tailwind-merge": "^3.5.0",
     "tw-animate-css": "latest",

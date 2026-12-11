@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Sven Shi
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
 import type { PluginKindDefinition, PluginMetricsDef } from "./shared";
 import {
   executorRef,
@@ -21,7 +26,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "规则链",
         type: "array",
         required: true,
-        placeholder: "$cache_main\nmatches: !$has_resp, exec: $forward_main",
+        example: "$cache_main\nmatches: !$has_resp, exec: $forward_main",
         item: {
           type: "object",
           label: "规则",
@@ -32,7 +37,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "定义当前规则的匹配条件。",
               label: "匹配条件",
               type: "array",
-              placeholder: "$has_resp\nqname domain:example.com\n!$blocked",
+              example: "$has_resp\nqname domain:example.com\n!$blocked",
               itemOptions: [
                 {
                   optionKey: "matcher_ref",
@@ -41,13 +46,13 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
                   referenceTypes: ["matcher"],
                   referencePrefix: "$",
                   allowInvert: true,
-                  placeholder: "has_resp",
+                  example: "has_resp",
                 },
                 {
                   optionKey: "input",
                   type: "text",
                   label: "输入值",
-                  placeholder: "qname domain:example.com",
+                  example: "qname domain:example.com",
                 },
               ],
             },
@@ -57,11 +62,58 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
                 "定义规则命中后要执行的动作，可引用执行器或使用 accept、return、reject、jump、goto、mark、set_mark 等内置动作；mark 追加标记，set_mark 完整替换标记集合；reject 支持大小写不敏感的 RCODE 名称和数字。",
               label: "执行动作",
               type: "text",
-              placeholder:
+              example:
                 "$forward_main / accept / reject SERVFAIL / mark 1,2 / set_mark 2,3 / jump seq_tag",
             },
           ],
         },
+      },
+    ],
+  },
+  {
+    kind: "edns_filter",
+    type: "executor",
+    name: "EDNS Filter",
+    description: "在后续执行链中筛选请求 EDNS Option，可在退出时恢复整份请求",
+    icon: "Filter",
+    configSchema: [
+      {
+        key: "policy",
+        label: "基础策略",
+        type: "select",
+        default: "preserve",
+        description:
+          "按 IANA 注册编号保留全部、删除全部或仅保留已注册 Option。",
+        options: [
+          { label: "保留全部", value: "preserve" },
+          { label: "删除全部", value: "strip" },
+          { label: "仅保留已注册", value: "strip_unknown" },
+        ],
+      },
+      {
+        key: "allowlist",
+        label: "允许的 Option Code",
+        type: "array",
+        default: [],
+        description:
+          "0–65535 的整数数组；空数组不额外限制，非空时仅保留列表内且未被基础策略删除的 Code。",
+        item: { type: "number" },
+      },
+      {
+        key: "denylist",
+        label: "禁止的 Option Code",
+        type: "array",
+        default: [],
+        description: "0–65535 的整数数组；最后应用，优先于允许列表。",
+        item: { type: "number" },
+      },
+      {
+        key: "restore_request",
+        label: "退出时恢复请求",
+        type: "switch",
+        default: true,
+        description:
+          "默认恢复进入插件时的整份请求，包括下游改写；关闭时保留修改。响应和其他上下文状态不回滚。",
       },
     ],
   },
@@ -145,7 +197,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "上游列表",
         type: "array",
         required: true,
-        placeholder: "udp://1.1.1.1:53",
+        example: "udp://1.1.1.1:53",
         item: {
           type: "object",
           summaryFields: ["tag", "addr"],
@@ -155,7 +207,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "为单个上游提供日志标识，便于排查多上游竞争结果。",
               label: "上游标识",
               type: "text",
-              placeholder: "cf_udp",
+              example: "cf_udp",
             },
             {
               key: "addr",
@@ -163,7 +215,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "上游地址",
               type: "text",
               required: true,
-              placeholder: "udp://1.1.1.1:53",
+              example: "udp://1.1.1.1:53",
             },
             {
               key: "outbound",
@@ -172,7 +224,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "出站配置",
               type: "select",
               dynamicOptions: "outboundProfiles",
-              placeholder: "profile-1",
+              example: "profile-1",
               advanced: true,
             },
             {
@@ -181,7 +233,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
                 "指定实际连接 IP，同时保留 addr 中的主机名用于 SNI、Host 和证书校验；与 bootstrap 同时配置时本字段优先生效。",
               label: "拨号 IP",
               type: "text",
-              placeholder: "203.0.113.53",
+              example: "203.0.113.53",
               advanced: true,
             },
             {
@@ -189,7 +241,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "覆盖协议默认端口。",
               label: "端口覆盖",
               type: "number",
-              placeholder: "443",
+              example: "443",
               advanced: true,
             },
             {
@@ -198,7 +250,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
                 "为域名型上游提供引导解析服务器；未配置时会在首次建连时使用系统解析；与 dial_addr 同时配置时会被忽略。",
               label: "Bootstrap",
               type: "text",
-              placeholder: "8.8.8.8:53",
+              example: "8.8.8.8:53",
               advanced: true,
             },
             {
@@ -217,7 +269,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "为上游连接指定 SOCKS5 代理。",
               label: "SOCKS5 代理",
               type: "text",
-              placeholder: "user:pass@127.0.0.1:1080",
+              example: "user:pass@127.0.0.1:1080",
               advanced: true,
             },
             {
@@ -225,7 +277,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "定义连接池空闲连接保留时间。",
               label: "连接空闲超时(秒)",
               type: "number",
-              placeholder: "30",
+              example: "30",
               advanced: true,
             },
             {
@@ -233,7 +285,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "定义连接池连接上限，范围 1..4096。",
               label: "最大连接数",
               type: "number",
-              placeholder: "256",
+              example: "256",
               advanced: true,
             },
             {
@@ -242,7 +294,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
                 "定义连接池最小预热连接数，默认 0，范围 0..4096，且不能大于 max_conns。",
               label: "最小连接数",
               type: "number",
-              placeholder: "0",
+              default: 0,
               advanced: true,
             },
             {
@@ -257,7 +309,8 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "定义单次上游查询超时。",
               label: "查询超时",
               type: "duration",
-              placeholder: "3s",
+              default: "5s",
+              example: "3s",
               advanced: true,
             },
             {
@@ -280,7 +333,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "设置 Linux SO_MARK。",
               label: "SO_MARK",
               type: "number",
-              placeholder: "100",
+              example: "100",
               advanced: true,
             },
             {
@@ -288,7 +341,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               description: "设置 Linux SO_BINDTODEVICE。",
               label: "绑定网卡",
               type: "text",
-              placeholder: "eth0",
+              example: "eth0",
               advanced: true,
             },
           ],
@@ -377,7 +430,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "指定缓存持久化文件路径。",
         label: "持久化文件",
         type: "text",
-        placeholder: "./dns_cache.dump",
+        example: "./dns_cache.dump",
         advanced: true,
       },
       {
@@ -496,6 +549,73 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
     },
   },
   {
+    kind: "load_balance",
+    type: "executor",
+    name: "Load Balance",
+    description: "在多条执行链之间轮询、随机或按权重随机分配请求",
+    icon: "GitBranch",
+    configSchema: [
+      {
+        key: "strategy",
+        label: "选择策略",
+        description: "每次仅执行一个分支；轮询从第一项开始，重载后重置。",
+        type: "select",
+        default: "round_robin",
+        options: [
+          { label: "轮询", value: "round_robin" },
+          { label: "随机", value: "random" },
+          { label: "加权随机", value: "weighted_random" },
+        ],
+      },
+      {
+        key: "executors",
+        label: "候选执行器",
+        description:
+          "配置非空且不重复的执行器列表；需要包裹下游的插件应放入完整 sequence。",
+        type: "array",
+        required: true,
+        item: {
+          type: "object",
+          label: "分支",
+          summaryFields: ["exec", "weight"],
+          fields: [
+            {
+              ...executorRef(
+                "exec",
+                "执行器",
+                true,
+                undefined,
+                "引用不带 $ 的 executor tag，不支持快捷表达式。",
+              ),
+              referencePrefix: "",
+            },
+            {
+              key: "weight",
+              label: "权重",
+              description: "正整数，默认 1；仅加权随机使用。",
+              type: "number",
+              default: 1,
+              visibleWhen: { field: "strategy", equals: "weighted_random" },
+            },
+          ],
+        },
+      },
+    ],
+    metrics: {
+      metricLabels: {
+        load_balance_selected_total: "分支选择",
+        load_balance_error_total: "分支错误",
+      },
+      metricHelp: {
+        load_balance_selected_total:
+          "按执行器统计的选择次数，包括随后取消的调用。",
+        load_balance_error_total:
+          "选中分支返回执行错误的次数；无响应的正常返回不计为错误。",
+      },
+      cardPriority: ["load_balance_selected_total", "load_balance_error_total"],
+    } satisfies PluginMetricsDef,
+  },
+  {
     kind: "fallback",
     type: "executor",
     name: "Fallback",
@@ -537,10 +657,10 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       ),
       {
         key: "threshold",
-        description: "定义主路径超时或延迟判定阈值。",
+        description: "定义备用路径的等待阈值；0 表示无需等待即可执行和接管。",
         label: "接管阈值(ms)",
         type: "number",
-        default: 0,
+        default: 500,
       },
       {
         key: "always_standby",
@@ -586,19 +706,30 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       ],
     } satisfies PluginMetricsDef,
     configSchema: [
+      {
+        key: "format",
+        description: "选择 entries 和 files 的规则格式；省略时使用 oxidns。",
+        label: "规则格式",
+        type: "select",
+        default: "oxidns",
+        options: [
+          { label: "OxiDNS（域名在前）", value: "oxidns" },
+          { label: "标准 hosts（IP 在前）", value: "standard" },
+        ],
+      },
       stringArrayField(
         "entries",
         "内联 hosts 规则",
         "router.local 192.168.1.1\nfull:gateway.local 192.168.1.2\ndomain:svc.local 10.0.0.10\nkeyword:nas 192.168.1.20\nregexp:^api[0-9]+\\.corp\\.local$ 10.10.0.5",
         false,
-        "定义内联 hosts 规则。",
+        "规则格式由 format 决定；standard 使用 IP 主机名 [别名…]。",
       ),
       stringArrayField(
         "files",
         "hosts 文件",
         "/etc/oxidns-next/hosts.txt",
         false,
-        "指定外部 hosts 规则文件列表。",
+        "按 format 指定的格式加载外部 hosts 规则文件。",
       ),
       {
         key: "short_circuit",
@@ -652,7 +783,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "响应码",
         type: "text",
         default: "NOERROR",
-        placeholder: "NOERROR / NXDOMAIN / 3",
+        example: "NOERROR / NXDOMAIN / 3",
         description: "基础 DNS RCODE，支持十进制数字或大小写不敏感的助记名。",
       },
       {
@@ -749,29 +880,32 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
     kind: "ecs_handler",
     type: "executor",
     name: "ECS Handler",
-    description: "处理 EDNS Client Subnet 的保留、注入和回程清理",
+    description: "控制上游请求的 ECS 来源及响应 ECS 的保留",
     icon: "Globe",
     configSchema: [
       {
         key: "forward",
-        description: "控制是否保留客户端请求中已有的 ECS。",
+        description:
+          "控制是否保留已有 ECS；关闭后先删除，IN 查询再按 preset、send 选择来源。",
         label: "保留客户端 ECS",
         type: "switch",
         default: false,
       },
       {
         key: "send",
-        description: "控制在请求缺少 ECS 时，是否根据来源地址自动补充 ECS。",
-        label: "缺失时发送 ECS",
+        description:
+          "未保留已有 ECS 且未配置 preset 时，根据客户端地址为 IN 查询生成 ECS。",
+        label: "根据来源生成 ECS",
         type: "switch",
         default: false,
       },
       {
         key: "preset",
-        description: "指定固定的 ECS 来源地址。",
+        description:
+          "未保留已有 ECS 时使用的固定来源地址；优先于 send，且不依赖 send 开启。",
         label: "预设 ECS 地址",
         type: "text",
-        placeholder: "203.0.113.10",
+        example: "203.0.113.10",
       },
       {
         key: "mask4",
@@ -791,7 +925,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
     ],
     quickSetup: {
-      paramPlaceholder: "203.0.113.10/24",
+      paramPlaceholder: "203.0.113.10",
     },
   },
   {
@@ -888,13 +1022,16 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
           { label: "Background", value: "background" },
         ],
       },
-      stringArrayField(
-        "probe_methods",
-        "测速方式",
-        "tcp:443\ntcp:80",
-        false,
-        "定义用于评分响应 IP 的探测方式，支持 tcp:<port>、ping、none。",
-      ),
+      {
+        ...stringArrayField(
+          "probe_methods",
+          "测速方式",
+          "ping\nnone",
+          false,
+          "定义用于评分响应 IP 的探测方式，支持 tcp:<port>、ping、none。",
+        ),
+        default: ["tcp:443", "tcp:80"],
+      },
       {
         key: "outbound",
         description:
@@ -902,7 +1039,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "出站配置",
         type: "select",
         dynamicOptions: "outboundProfiles",
-        placeholder: "profile-1",
+        example: "profile-1",
         advanced: true,
       },
       {
@@ -911,7 +1048,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
           "为 TCP 探测指定局部 SOCKS5 代理，优先于 outbound profile proxy。",
         label: "SOCKS5 代理",
         type: "text",
-        placeholder: "127.0.0.1:1080",
+        example: "127.0.0.1:1080",
         advanced: true,
       },
       {
@@ -1022,7 +1159,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         type: "reference",
         referenceTypes: ["executor"],
         referencePrefix: "",
-        placeholder: "probe_v4",
+        example: "probe_v4",
       },
       {
         key: "cache",
@@ -1056,7 +1193,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         type: "reference",
         referenceTypes: ["executor"],
         referencePrefix: "",
-        placeholder: "probe_v6",
+        example: "probe_v6",
       },
       {
         key: "cache",
@@ -1196,7 +1333,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "定义摘要日志标题。",
         label: "日志标题",
         type: "text",
-        placeholder: "main pipeline",
+        example: "main pipeline",
         default: "query summary",
       },
     ],
@@ -1219,7 +1356,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         required: true,
         referenceTypes: ["provider"],
         referencePrefix: "",
-        placeholder: "learned_allow",
+        example: "learned_allow",
       },
       {
         key: "phase",
@@ -1243,15 +1380,19 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         ],
         default: "first",
       },
-      stringArrayField(
-        "qtypes",
-        "查询类型",
-        "A\nAAAA",
-        false,
-        "只学习指定 DNS 查询类型。",
-      ),
+      {
+        ...stringArrayField(
+          "qtypes",
+          "查询类型",
+          "HTTPS\nSVCB",
+          false,
+          "只学习指定 DNS 查询类型。",
+        ),
+        default: ["A", "AAAA"],
+      },
       {
         key: "success_only",
+        visibleWhen: { field: "phase", equals: "after" },
         description: "仅响应为 NOERROR 时学习；只在 after 阶段生效。",
         label: "仅成功响应",
         type: "switch",
@@ -1259,6 +1400,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "answer_required",
+        visibleWhen: { field: "phase", equals: "after" },
         description: "仅响应包含 answer 时学习；只在 after 阶段生效。",
         label: "需要 Answer",
         type: "switch",
@@ -1266,12 +1408,14 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "rule_kind",
-        description: "控制写入 dynamic_domain_set 的规则类型。",
-        label: "规则类型",
+        description:
+          "选择学习范围：仅当前域名、当前域名及其子域，或可注册域及其子域。",
+        label: "学习策略",
         type: "select",
         options: [
-          { label: "Full", value: "full" },
-          { label: "Domain", value: "domain" },
+          { label: "仅当前域名", value: "full" },
+          { label: "当前域名及子域", value: "domain" },
+          { label: "可注册域及子域", value: "registrable_domain" },
         ],
         default: "full",
       },
@@ -1297,6 +1441,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "timeout",
+        visibleWhen: { field: "async", equals: false },
         description: "async 关闭时等待 provider 写入完成的最长时间。",
         label: "同步超时",
         type: "duration",
@@ -1314,19 +1459,13 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
     icon: "Database",
     configSchema: [
       {
-        key: "path",
-        description: "兼容旧配置的 SQLite 文件路径；不能与 database 同时配置。",
-        label: "兼容 SQLite 文件",
-        type: "text",
-        placeholder: "./data/query-recorder-main.sqlite",
-      },
-      {
         key: "database",
         description:
           "选择查询日志数据库。生产环境首选 PostgreSQL，也支持 MySQL；SQLite 适合单机使用。",
         label: "查询日志数据库",
         type: "object",
-        summaryFields: ["type", "path", "url"],
+        required: true,
+        summaryFields: ["type", "path"],
         fields: [
           {
             key: "type",
@@ -1345,7 +1484,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             description: "database.type 为 sqlite 时使用的文件路径。",
             label: "SQLite 文件",
             type: "text",
-            placeholder: "./data/query-log.sqlite",
+            example: "./data/query-log.sqlite",
             fullWidth: true,
           },
           {
@@ -1354,7 +1493,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               "database.type 为 postgres 或 mysql 时使用的连接 URL；建议通过环境变量提供凭据。",
             label: "数据库 URL",
             type: "text",
-            placeholder: "${OXIDNS_NEXT_QUERY_DATABASE_URL}",
+            example: "${OXIDNS_NEXT_QUERY_DATABASE_URL}",
             fullWidth: true,
           },
           {
@@ -1456,6 +1595,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             description: "启用查询日志 API Redis 缓存。",
             label: "启用缓存",
             type: "switch",
+            default: false,
           },
           {
             key: "records_ttl_ms",
@@ -1612,7 +1752,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
           { label: "PATCH", value: "PATCH" },
           { label: "DELETE", value: "DELETE" },
         ],
-        default: "POST",
+        initialValue: "POST",
       },
       {
         key: "url",
@@ -1620,7 +1760,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "目标 URL",
         type: "text",
         required: true,
-        placeholder: "https://hooks.example.com/dns",
+        example: "https://hooks.example.com/dns",
       },
       {
         key: "phase",
@@ -1684,14 +1824,14 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "原始字符串请求体。",
         label: "原始 Body",
         type: "textarea",
-        placeholder: "qname=${qname}",
+        example: "qname=${qname}",
       },
       {
         key: "json",
         description: "以 JSON 方式发送请求体。",
         label: "JSON Body",
         type: "json",
-        placeholder: '{"qname":"${qname}","client_ip":"${client_ip}"}',
+        example: '{"qname":"${qname}","client_ip":"${client_ip}"}',
       },
       {
         key: "form",
@@ -1714,7 +1854,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "出站配置",
         type: "select",
         dynamicOptions: "outboundProfiles",
-        placeholder: "profile-1",
+        example: "profile-1",
         advanced: true,
       },
       {
@@ -1722,7 +1862,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "指定 SOCKS5 代理。",
         label: "SOCKS5 代理",
         type: "text",
-        placeholder: "127.0.0.1:1080",
+        example: "127.0.0.1:1080",
         advanced: true,
       },
       {
@@ -1742,6 +1882,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "queue_size",
+        visibleWhen: { field: "async", equals: true },
         description: "异步模式下后台发送队列的容量。",
         label: "异步队列大小",
         type: "number",
@@ -1784,7 +1925,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "命令",
         type: "text",
         required: true,
-        placeholder: "bash",
+        example: "bash",
       },
       stringArrayField(
         "args",
@@ -1806,7 +1947,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "指定脚本运行时的工作目录。",
         label: "工作目录",
         type: "text",
-        placeholder: "/etc/oxidns-next",
+        example: "/etc/oxidns-next",
       },
       {
         key: "timeout",
@@ -1940,9 +2081,9 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         type: "object",
         fields: nftSetTargetFields.map((field) =>
           field.key === "table_family"
-            ? { ...field, placeholder: "ip6" }
+            ? { ...field, example: "ip6" }
             : field.key === "set_name"
-              ? { ...field, placeholder: "dns_v6" }
+              ? { ...field, example: "dns_v6" }
               : field,
         ),
         summaryFields: ["table_family", "table_name", "set_name"],
@@ -2081,7 +2222,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "RouterOS API 地址",
         type: "text",
         required: true,
-        placeholder: "172.16.1.1:8728",
+        example: "172.16.1.1:8728",
       },
       { key: "username", label: "用户名", type: "text", required: true },
       { key: "password", label: "密码", type: "password", required: true },
@@ -2099,6 +2240,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             key: "insecure",
             label: "跳过证书验证",
             type: "switch",
+            default: false,
           },
         ],
       },
@@ -2132,6 +2274,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "wait_timeout",
+        visibleWhen: { field: "async", equals: false },
         label: "同步等待时间",
         type: "text",
         default: "8s",
@@ -2150,25 +2293,37 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "路由表",
         type: "text",
         required: true,
-        placeholder: "via_proxy",
+        example: "via_proxy",
       },
       {
         key: "gateway4",
         label: "IPv4 网关",
         type: "text",
-        placeholder: "192.168.88.2@main",
+        example: "192.168.88.2@main",
       },
       {
         key: "gateway6",
         label: "IPv6 网关",
         type: "text",
-        placeholder: "fe80::2%ether1",
+        example: "fe80::2%ether1",
       },
       {
         key: "distance",
         label: "路由距离",
         type: "number",
         default: 100,
+        advanced: true,
+      },
+      {
+        key: "scope",
+        label: "路由 Scope",
+        type: "number",
+        advanced: true,
+      },
+      {
+        key: "target_scope",
+        label: "下一跳 Target Scope",
+        type: "number",
         advanced: true,
       },
       {
@@ -2190,7 +2345,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
           stringArrayField(
             "files",
             "文件",
-            "/etc/oxidns/persistent_routes.txt",
+            "/etc/oxidns-next/persistent_routes.txt",
             false,
           ),
         ],
@@ -2301,7 +2456,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "RouterOS API 地址",
         type: "text",
         required: true,
-        placeholder: "172.16.1.1:8728",
+        example: "172.16.1.1:8728",
       },
       {
         key: "username",
@@ -2324,6 +2479,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             key: "insecure",
             label: "跳过证书验证",
             type: "switch",
+            default: false,
           },
         ],
       },
@@ -2368,6 +2524,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "wait_timeout",
+        visibleWhen: { field: "async", equals: false },
         description: "仅 async=false 时生效；超时后任务继续在后台执行。",
         label: "同步等待时间",
         type: "text",
@@ -2418,7 +2575,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             {
               type: "text",
               label: "输入值",
-              placeholder: "1.1.1.1",
+              example: "1.1.1.1",
             },
           ),
           stringArrayField(
@@ -2430,7 +2587,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
             {
               type: "text",
               label: "输入值",
-              placeholder: "/etc/oxidns-next/persistent_ips.txt",
+              example: "/etc/oxidns-next/persistent_ips.txt",
             },
           ),
         ],
@@ -2507,6 +2664,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
       },
       {
         key: "bundle",
+        visibleWhen: { field: "asset", equals: "auto" },
         description:
           "asset 为 auto 时使用的编译版本；auto 会跟随当前二进制的编译版本。",
         label: "编译版本",
@@ -2532,7 +2690,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "下载缓存目录。",
         label: "下载缓存目录",
         type: "text",
-        placeholder: "./upgrade/cache",
+        example: "./upgrade/cache",
         advanced: true,
       },
       {
@@ -2540,15 +2698,17 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "替换前备份目录。",
         label: "备份目录",
         type: "text",
-        placeholder: "./upgrade/backups",
+        example: "./upgrade/backups",
         advanced: true,
       },
       {
         key: "webui_dir",
+        visibleWhen: { field: "skip_webui", equals: false },
         description: "升级时安装 WebUI 静态资源的目录。",
         label: "WebUI 目录",
         type: "text",
-        placeholder: "./webui",
+        default: "./webui",
+        example: "/opt/oxidns/webui",
       },
       {
         key: "skip_webui",
@@ -2579,7 +2739,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "出站配置",
         type: "select",
         dynamicOptions: "outboundProfiles",
-        placeholder: "profile-1",
+        example: "profile-1",
         advanced: true,
       },
       {
@@ -2587,7 +2747,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "升级下载时使用的 SOCKS5 代理。",
         label: "SOCKS5 代理",
         type: "text",
-        placeholder: "127.0.0.1:1080",
+        example: "127.0.0.1:1080",
         advanced: true,
       },
       {
@@ -2633,7 +2793,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "下载项",
         type: "array",
         required: true,
-        placeholder:
+        example:
           '[{"url":"https://example.com/geosite.dat","dir":"/etc/oxidns-next","filename":"geosite.dat"}]',
         item: {
           type: "object",
@@ -2646,7 +2806,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "URL",
               type: "text",
               required: true,
-              placeholder: "https://example.com/geosite.dat",
+              example: "https://example.com/geosite.dat",
             },
             {
               key: "dir",
@@ -2654,14 +2814,14 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "目录",
               type: "text",
               required: true,
-              placeholder: "/etc/oxidns-next",
+              example: "/etc/oxidns-next",
             },
             {
               key: "filename",
               description: "下载项的目标文件名。",
               label: "文件名",
               type: "text",
-              placeholder: "geosite.dat",
+              example: "geosite.dat",
             },
           ],
         },
@@ -2681,7 +2841,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "出站配置",
         type: "select",
         dynamicOptions: "outboundProfiles",
-        placeholder: "profile-1",
+        example: "profile-1",
         advanced: true,
       },
       {
@@ -2689,7 +2849,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "所有下载连接都会通过该 SOCKS5 代理发起。",
         label: "SOCKS5 代理",
         type: "text",
-        placeholder: "127.0.0.1:1080",
+        example: "127.0.0.1:1080",
         advanced: true,
       },
       {
@@ -2736,7 +2896,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
           type: "reference",
           referenceTypes: ["provider"],
           referencePrefix: "$",
-          placeholder: "geosite_cn",
+          example: "geosite_cn",
         },
       ),
     ],
@@ -2795,7 +2955,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         label: "任务列表",
         type: "array",
         required: true,
-        placeholder:
+        example:
           '[{"name":"refresh_sets","interval":"5m","executors":["$seq_refresh"]}]',
         item: {
           type: "object",
@@ -2808,21 +2968,21 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "任务名称",
               type: "text",
               required: true,
-              placeholder: "refresh_sets",
+              example: "refresh_sets",
             },
             {
               key: "schedule",
               description: "使用标准 5 字段 cron 表达式调度任务。",
               label: "Cron 表达式",
               type: "text",
-              placeholder: "0 */6 * * *",
+              example: "0 */6 * * *",
             },
             {
               key: "interval",
               description: "用简单固定间隔调度任务。",
               label: "固定间隔",
               type: "duration",
-              placeholder: "5m",
+              example: "5m",
             },
             {
               key: "executors",
@@ -2830,7 +2990,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
               label: "执行器",
               type: "array",
               required: true,
-              placeholder: "$seq_refresh\ndebug_print cron refresh",
+              example: "$seq_refresh\ndebug_print cron refresh",
               itemOptions: [
                 executorReferenceArrayItem("seq_refresh"),
                 inputArrayItem("debug_print cron refresh"),
@@ -2844,7 +3004,7 @@ export const executorPluginDefinitions: PluginKindDefinition[] = [
         description: "为当前 cron 插件下的所有 schedule 任务指定时区。",
         label: "时区",
         type: "text",
-        placeholder: "Asia/Shanghai",
+        example: "Asia/Shanghai",
         advanced: true,
       },
     ],

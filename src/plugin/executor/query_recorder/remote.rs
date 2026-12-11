@@ -18,14 +18,15 @@ use super::model::{
     DistributionQuery, DistributionResponse, DistributionRow, LatencyHistogramBucket, LatencyQuery,
     LatencySlowRow, LatencySummary, ListCursor, ListQuery, PendingRecord, PluginStatsKind,
     PluginStatsRow, PluginsStatsQuery, QueryRecordFilter, QueryRecordStatus, RecordDetail,
-    RecordRow, RecordSummaryRow, ResolvedDatabaseConfig, StepJson, TableNames, TimeseriesPoint,
-    TimeseriesQuery, TimeseriesResponse, TopBucketRow, TopBucketsResponse, TopQuery,
+    RecordRow, RecordSummaryRow, ResolvedDatabaseConfig, StatsSampleMetadata, StepJson, TableNames,
+    TimeseriesPoint, TimeseriesQuery, TimeseriesResponse, TopBucketRow, TopBucketsResponse,
+    TopQuery,
 };
 use super::store::{bucket_share, latency_histogram, latency_percentiles};
 use crate::infra::error::{DnsError, Result};
 
 const CLEANUP_BATCH_SIZE: i64 = 1_000;
-const STATS_SAMPLE_LIMIT: i64 = 10_000;
+const STATS_SAMPLE_LIMIT: i64 = super::timeseries::SAMPLE_LIMIT as i64;
 
 #[derive(Debug, Clone)]
 pub(super) enum RemotePool {
@@ -845,7 +846,7 @@ impl RemotePool {
         &self,
         tables: &TableNames,
         query: PluginsStatsQuery,
-    ) -> Result<(u64, Vec<PluginStatsRow>)> {
+    ) -> Result<(u64, Vec<PluginStatsRow>, StatsSampleMetadata)> {
         let dialect = self.dialect();
         let mut builder = SqlBuilder::new(dialect);
         let clauses = record_filter_clauses(
@@ -856,7 +857,7 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let kind_filter = if query.kind == PluginStatsKind::All {
             String::new()
         } else {
@@ -865,23 +866,27 @@ impl RemotePool {
         };
         let count = dialect.signed_count("COUNT(*)");
         let checked = dialect.signed_count(
-            "SUM(CASE WHEN s.kind = 'matcher' AND s.outcome IN ('matched', 'not_matched') THEN 1 ELSE 0 END)",
+            "SUM(CASE WHEN s.kind = 'matcher' AND s.outcome IN ('matched', 'not_matched', 'always_true_matched', 'always_true_not_matched', 'always_false_matched', 'always_false_not_matched') THEN 1 ELSE 0 END)",
         );
         let matched = dialect.signed_count(
-            "SUM(CASE WHEN s.kind = 'matcher' AND s.outcome = 'matched' THEN 1 ELSE 0 END)",
+            "SUM(CASE WHEN s.kind = 'matcher' AND s.outcome IN ('matched', 'always_true_matched', 'always_false_matched') THEN 1 ELSE 0 END)",
         );
         let executed = dialect.signed_count(
             "SUM(CASE WHEN s.kind = 'executor' AND s.outcome = 'entered' THEN 1 WHEN s.kind = 'builtin' THEN 1 ELSE 0 END)",
         );
         let query_hits = dialect.signed_count("COUNT(DISTINCT s.record_id)");
         let sql = format!(
-            "WITH sample_records {sample_cte} (
-                SELECT r.id FROM {records} r
+            "WITH sample_candidates {sample_cte} (
+                SELECT r.id, r.created_at_ms FROM {records} r
                 WHERE {where_sql}
                 ORDER BY r.created_at_ms DESC, r.id DESC
                 LIMIT {sample_limit}
+             ), sample_records AS (
+                SELECT * FROM sample_candidates ORDER BY created_at_ms DESC, id DESC LIMIT {STATS_SAMPLE_LIMIT}
              ), totals AS (
-                SELECT {count} AS total_records FROM sample_records
+                SELECT {count} AS total_records,
+                    {truncated} AS truncated,
+                    MIN(created_at_ms) AS since_ms, MAX(created_at_ms) AS until_ms FROM sample_records
              ), step_agg AS (
                 SELECT s.kind, s.tag,
                        {checked} AS checked,
@@ -894,10 +899,13 @@ impl RemotePool {
                 GROUP BY s.kind, s.tag
              )
              SELECT totals.total_records, sa.kind, sa.tag, sa.checked, sa.matched,
-                    sa.executed, sa.query_hits
+                    sa.executed, sa.query_hits, totals.truncated, totals.since_ms, totals.until_ms
              FROM totals LEFT JOIN step_agg sa ON 1 = 1
              ORDER BY sa.kind ASC, sa.query_hits DESC, sa.tag ASC",
             sample_cte = dialect.sample_cte(),
+            truncated = dialect.signed_count(&format!(
+                "CASE WHEN (SELECT COUNT(*) FROM sample_candidates) > {STATS_SAMPLE_LIMIT} THEN 1 ELSE 0 END"
+            )),
             records = tables.records,
             where_sql = join_clauses(&clauses),
             steps = tables.steps,
@@ -912,11 +920,24 @@ impl RemotePool {
     }
 }
 
-fn decode_plugin_stats<R: DecodeRemoteRow>(rows: &[R]) -> Result<(u64, Vec<PluginStatsRow>)> {
+fn decode_sample(row: &impl DecodeRemoteRow, offset: usize) -> Result<StatsSampleMetadata> {
+    Ok(StatsSampleMetadata {
+        sample_limit: STATS_SAMPLE_LIMIT as usize,
+        sample_truncated: row.i64_at(offset)? != 0,
+        sample_since_ms: row.optional_i64_at(offset + 1)?,
+        sample_until_ms: row.optional_i64_at(offset + 2)?,
+    })
+}
+
+fn decode_plugin_stats<R: DecodeRemoteRow>(
+    rows: &[R],
+) -> Result<(u64, Vec<PluginStatsRow>, StatsSampleMetadata)> {
     let mut total_records = 0;
     let mut stats = Vec::new();
+    let mut sample = StatsSampleMetadata::default();
     for row in rows {
         total_records = non_negative_u64(row.i64_at(0)?, "plugin stats total")?;
+        sample = decode_sample(row, 7)?;
         let Some(kind) = row.optional_string_at(1)? else {
             continue;
         };
@@ -935,7 +956,7 @@ fn decode_plugin_stats<R: DecodeRemoteRow>(rows: &[R]) -> Result<(u64, Vec<Plugi
             },
         });
     }
-    Ok((total_records, stats))
+    Ok((total_records, stats, sample))
 }
 
 fn plugin_stats_kind(kind: PluginStatsKind) -> &'static str {
@@ -963,25 +984,32 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let row_limit = builder.bind(BindValue::I64(i64_from_usize(query.limit, "top limit")?));
         let sample_count = dialect.signed_count("COUNT(*)");
         let bucket_count = dialect.signed_count("COUNT(sample_records.client_ip)");
         let sql = format!(
-            "WITH sample_records {sample_cte} (
-                SELECT r.id, r.client_ip FROM {records} r
+            "WITH sample_candidates {sample_cte} (
+                SELECT r.id, r.client_ip, r.created_at_ms FROM {records} r
                 WHERE {where_sql}
                 ORDER BY r.created_at_ms DESC, r.id DESC
                 LIMIT {sample_limit}
+             ), sample_records AS (
+                SELECT * FROM sample_candidates ORDER BY created_at_ms DESC, id DESC LIMIT {STATS_SAMPLE_LIMIT}
              ), totals AS (
-                SELECT {sample_count} AS sample_size FROM sample_records
+                SELECT {sample_count} AS sample_size,
+                    {truncated} AS truncated,
+                    MIN(created_at_ms) AS since_ms, MAX(created_at_ms) AS until_ms FROM sample_records
              )
-             SELECT totals.sample_size, sample_records.client_ip, {bucket_count} AS bucket_count
+             SELECT totals.sample_size, sample_records.client_ip, {bucket_count} AS bucket_count, totals.truncated, totals.since_ms, totals.until_ms
              FROM totals LEFT JOIN sample_records ON 1 = 1
-             GROUP BY totals.sample_size, sample_records.client_ip
+             GROUP BY totals.sample_size, totals.truncated, totals.since_ms, totals.until_ms, sample_records.client_ip
              ORDER BY bucket_count DESC, sample_records.client_ip ASC
              LIMIT {row_limit}",
             sample_cte = dialect.sample_cte(),
+            truncated = dialect.signed_count(&format!(
+                "CASE WHEN (SELECT COUNT(*) FROM sample_candidates) > {STATS_SAMPLE_LIMIT} THEN 1 ELSE 0 END"
+            )),
             records = tables.records,
             where_sql = join_clauses(&clauses),
         );
@@ -1003,27 +1031,34 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let row_limit = builder.bind(BindValue::I64(i64_from_usize(query.limit, "top limit")?));
         let sample_count = dialect.signed_count("COUNT(*)");
         let bucket_count = dialect.signed_count("COUNT(q.name_lc)");
         let sql = format!(
-            "WITH sample_records {sample_cte} (
-                SELECT r.id FROM {records} r
+            "WITH sample_candidates {sample_cte} (
+                SELECT r.id, r.created_at_ms FROM {records} r
                 WHERE {where_sql}
                 ORDER BY r.created_at_ms DESC, r.id DESC
                 LIMIT {sample_limit}
+             ), sample_records AS (
+                SELECT * FROM sample_candidates ORDER BY created_at_ms DESC, id DESC LIMIT {STATS_SAMPLE_LIMIT}
              ), totals AS (
-                SELECT {sample_count} AS sample_size FROM sample_records
+                SELECT {sample_count} AS sample_size,
+                    {truncated} AS truncated,
+                    MIN(created_at_ms) AS since_ms, MAX(created_at_ms) AS until_ms FROM sample_records
              )
-             SELECT totals.sample_size, q.name_lc, {bucket_count} AS bucket_count
+             SELECT totals.sample_size, q.name_lc, {bucket_count} AS bucket_count, totals.truncated, totals.since_ms, totals.until_ms
              FROM totals
              LEFT JOIN sample_records ON 1 = 1
              LEFT JOIN {questions} q ON q.record_id = sample_records.id
-             GROUP BY totals.sample_size, q.name_lc
+             GROUP BY totals.sample_size, totals.truncated, totals.since_ms, totals.until_ms, q.name_lc
              ORDER BY bucket_count DESC, q.name_lc ASC
              LIMIT {row_limit}",
             sample_cte = dialect.sample_cte(),
+            truncated = dialect.signed_count(&format!(
+                "CASE WHEN (SELECT COUNT(*) FROM sample_candidates) > {STATS_SAMPLE_LIMIT} THEN 1 ELSE 0 END"
+            )),
             records = tables.records,
             where_sql = join_clauses(&clauses),
             questions = tables.questions,
@@ -1055,25 +1090,32 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let sample_count = dialect.signed_count("COUNT(*)");
         let bucket_count = dialect.signed_count("COUNT(q.qtype)");
         let sql = format!(
-            "WITH sample_records {sample_cte} (
-                SELECT r.id FROM {records} r
+            "WITH sample_candidates {sample_cte} (
+                SELECT r.id, r.created_at_ms FROM {records} r
                 WHERE {where_sql}
                 ORDER BY r.created_at_ms DESC, r.id DESC
                 LIMIT {sample_limit}
+             ), sample_records AS (
+                SELECT * FROM sample_candidates ORDER BY created_at_ms DESC, id DESC LIMIT {STATS_SAMPLE_LIMIT}
              ), totals AS (
-                SELECT {sample_count} AS sample_size FROM sample_records
+                SELECT {sample_count} AS sample_size,
+                    {truncated} AS truncated,
+                    MIN(created_at_ms) AS since_ms, MAX(created_at_ms) AS until_ms FROM sample_records
              )
-             SELECT totals.sample_size, q.qtype, {bucket_count} AS bucket_count
+             SELECT totals.sample_size, q.qtype, {bucket_count} AS bucket_count, totals.truncated, totals.since_ms, totals.until_ms
              FROM totals
              LEFT JOIN sample_records ON 1 = 1
              LEFT JOIN {questions} q ON q.record_id = sample_records.id
-             GROUP BY totals.sample_size, q.qtype
+             GROUP BY totals.sample_size, totals.truncated, totals.since_ms, totals.until_ms, q.qtype
              ORDER BY bucket_count DESC, q.qtype ASC",
             sample_cte = dialect.sample_cte(),
+            truncated = dialect.signed_count(&format!(
+                "CASE WHEN (SELECT COUNT(*) FROM sample_candidates) > {STATS_SAMPLE_LIMIT} THEN 1 ELSE 0 END"
+            )),
             records = tables.records,
             where_sql = join_clauses(&clauses),
             questions = tables.questions,
@@ -1096,17 +1138,21 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let sample_count = dialect.signed_count("COUNT(*)");
         let bucket_count = dialect.signed_count("COUNT(sample_records.id)");
         let sql = format!(
-            "WITH sample_records {sample_cte} (
-                SELECT r.id, r.rcode, r.error, r.has_response FROM {records} r
+            "WITH sample_candidates {sample_cte} (
+                SELECT r.id, r.rcode, r.error, r.has_response, r.created_at_ms FROM {records} r
                 WHERE {where_sql}
                 ORDER BY r.created_at_ms DESC, r.id DESC
                 LIMIT {sample_limit}
+             ), sample_records AS (
+                SELECT * FROM sample_candidates ORDER BY created_at_ms DESC, id DESC LIMIT {STATS_SAMPLE_LIMIT}
              ), totals AS (
-                SELECT {sample_count} AS sample_size FROM sample_records
+                SELECT {sample_count} AS sample_size,
+                    {truncated} AS truncated,
+                    MIN(created_at_ms) AS since_ms, MAX(created_at_ms) AS until_ms FROM sample_records
              )
              SELECT totals.sample_size,
                     CASE
@@ -1116,11 +1162,14 @@ impl RemotePool {
                         WHEN sample_records.has_response = 0 THEN '_NO_RESPONSE'
                         ELSE '_UNKNOWN'
                     END AS bucket,
-                    {bucket_count} AS bucket_count
+                    {bucket_count} AS bucket_count, totals.truncated, totals.since_ms, totals.until_ms
              FROM totals LEFT JOIN sample_records ON 1 = 1
-             GROUP BY totals.sample_size, bucket
+             GROUP BY totals.sample_size, totals.truncated, totals.since_ms, totals.until_ms, bucket
              ORDER BY bucket_count DESC, bucket ASC",
             sample_cte = dialect.sample_cte(),
+            truncated = dialect.signed_count(&format!(
+                "CASE WHEN (SELECT COUNT(*) FROM sample_candidates) > {STATS_SAMPLE_LIMIT} THEN 1 ELSE 0 END"
+            )),
             records = tables.records,
             where_sql = join_clauses(&clauses),
         );
@@ -1140,8 +1189,10 @@ impl RemotePool {
 fn decode_top_buckets<R: DecodeRemoteRow>(rows: &[R]) -> Result<TopBucketsResponse> {
     let mut sample_size = 0;
     let mut buckets = Vec::new();
+    let mut sample = StatsSampleMetadata::default();
     for row in rows {
         sample_size = non_negative_u64(row.i64_at(0)?, "sample_size")?;
+        sample = decode_sample(row, 3)?;
         let Some(key) = row.optional_string_at(1)? else {
             continue;
         };
@@ -1155,6 +1206,7 @@ fn decode_top_buckets<R: DecodeRemoteRow>(rows: &[R]) -> Result<TopBucketsRespon
     Ok(TopBucketsResponse {
         ok: true,
         sample_size,
+        sample,
         rows: buckets,
     })
 }
@@ -1162,8 +1214,10 @@ fn decode_top_buckets<R: DecodeRemoteRow>(rows: &[R]) -> Result<TopBucketsRespon
 fn decode_distribution<R: DecodeRemoteRow>(rows: &[R]) -> Result<DistributionResponse> {
     let mut sample_size = 0;
     let mut distribution = Vec::new();
+    let mut sample = StatsSampleMetadata::default();
     for row in rows {
         sample_size = non_negative_u64(row.i64_at(0)?, "sample_size")?;
+        sample = decode_sample(row, 3)?;
         let Some(key) = row.optional_string_at(1)? else {
             continue;
         };
@@ -1177,6 +1231,7 @@ fn decode_distribution<R: DecodeRemoteRow>(rows: &[R]) -> Result<DistributionRes
     Ok(DistributionResponse {
         ok: true,
         sample_size,
+        sample,
         rows: distribution,
     })
 }
@@ -1197,9 +1252,9 @@ impl RemotePool {
             &query.filter,
             &mut builder,
         )?;
-        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT));
+        let sample_limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
         let sql = format!(
-            "SELECT r.elapsed_ms FROM {} r
+            "SELECT r.elapsed_ms, r.created_at_ms FROM {} r
              WHERE {}
              ORDER BY r.created_at_ms DESC, r.id DESC
              LIMIT {}",
@@ -1208,13 +1263,11 @@ impl RemotePool {
             sample_limit
         );
         let statement = builder.finish(sql);
-        let mut elapsed_values = match self {
+        let (mut elapsed_values, sample) = match self {
             Self::Postgres(pool) => {
-                decode_i64_column(&fetch_all_postgres(pool, &statement).await?, "elapsed_ms")?
+                decode_elapsed_samples(&fetch_all_postgres(pool, &statement).await?)?
             }
-            Self::Mysql(pool) => {
-                decode_i64_column(&fetch_all_mysql(pool, &statement).await?, "elapsed_ms")?
-            }
+            Self::Mysql(pool) => decode_elapsed_samples(&fetch_all_mysql(pool, &statement).await?)?,
         };
         let sample_size = elapsed_values.len() as u64;
         let (avg_ms, p50_ms, p95_ms, p99_ms, max_ms) = latency_percentiles(&mut elapsed_values);
@@ -1267,6 +1320,7 @@ impl RemotePool {
         Ok(LatencySummary {
             ok: true,
             sample_size,
+            sample,
             avg_ms,
             p50_ms,
             p95_ms,
@@ -1283,6 +1337,46 @@ impl RemotePool {
         query: TimeseriesQuery,
     ) -> Result<TimeseriesResponse> {
         let dialect = self.dialect();
+        use super::model::TimeseriesBucket;
+        // Calendar buckets and unbounded direct callers use the fork's exact
+        // SQL aggregation. Bounded sub-day requests share the upstream sampler.
+        if !matches!(
+            query.bucket,
+            TimeseriesBucket::Day | TimeseriesBucket::Month
+        ) && query.since_ms.is_some()
+            && query.until_ms.is_some()
+        {
+            let mut builder = SqlBuilder::new(dialect);
+            let clauses = record_filter_clauses(
+                "r",
+                tables,
+                query.since_ms,
+                query.until_ms,
+                &query.filter,
+                &mut builder,
+            )?;
+            let limit = builder.bind(BindValue::I64(STATS_SAMPLE_LIMIT + 1));
+            let statement = builder.finish(format!(
+                "SELECT r.created_at_ms, r.elapsed_ms, {error}, {response}, {servfail}
+                 FROM {records} r WHERE {where_sql}
+                 ORDER BY r.created_at_ms DESC, r.id DESC LIMIT {limit}",
+                error = dialect.signed_count("CASE WHEN r.error IS NOT NULL THEN 1 ELSE 0 END"),
+                response = dialect.signed_count("r.has_response"),
+                servfail =
+                    dialect.signed_count("CASE WHEN r.rcode = 'Server Failure' THEN 1 ELSE 0 END"),
+                records = tables.records,
+                where_sql = join_clauses(&clauses),
+            ));
+            let (samples, truncated) = match self {
+                Self::Postgres(pool) => {
+                    decode_timeseries_samples(&fetch_all_postgres(pool, &statement).await?)?
+                }
+                Self::Mysql(pool) => {
+                    decode_timeseries_samples(&fetch_all_mysql(pool, &statement).await?)?
+                }
+            };
+            return super::timeseries::finish_sampled(query, samples, truncated);
+        }
         let window = super::timeseries::Window::new(&query)?;
         let mut builder = SqlBuilder::new(dialect);
         let clauses = record_filter_clauses(
@@ -1300,8 +1394,8 @@ impl RemotePool {
             (super::model::TimeseriesBucket::Month, RemoteDialect::Mysql) => {
                 "YEAR(TIMESTAMPADD(MICROSECOND, r.created_at_ms * 1000, '1970-01-01 00:00:00')) * 12 + MONTH(TIMESTAMPADD(MICROSECOND, r.created_at_ms * 1000, '1970-01-01 00:00:00')) - 1".to_string()
             }
-            (_, RemoteDialect::Postgres) => format!("r.created_at_ms / {}", query.bucket.millis()),
-            (_, RemoteDialect::Mysql) => format!("r.created_at_ms DIV {}", query.bucket.millis()),
+            (_, RemoteDialect::Postgres) => format!("r.created_at_ms / {}", window.width),
+            (_, RemoteDialect::Mysql) => format!("r.created_at_ms DIV {}", window.width),
         };
         let (integer, float) = match dialect {
             RemoteDialect::Postgres => ("BIGINT", "DOUBLE PRECISION"),
@@ -1316,20 +1410,32 @@ impl RemotePool {
         ));
         let points = match self {
             Self::Postgres(pool) => {
-                decode_timeseries(&fetch_all_postgres(pool, &statement).await?, query.bucket)?
+                decode_timeseries(&fetch_all_postgres(pool, &statement).await?, &window)?
             }
             Self::Mysql(pool) => {
-                decode_timeseries(&fetch_all_mysql(pool, &statement).await?, query.bucket)?
+                decode_timeseries(&fetch_all_mysql(pool, &statement).await?, &window)?
             }
         };
         window.finish(points)
     }
 }
 
-fn decode_i64_column<R: DecodeRemoteRow>(rows: &[R], field: &str) -> Result<Vec<u64>> {
-    rows.iter()
-        .map(|row| non_negative_u64(row.i64_at(0)?, field))
-        .collect()
+fn decode_elapsed_samples<R: DecodeRemoteRow>(
+    rows: &[R],
+) -> Result<(Vec<u64>, StatsSampleMetadata)> {
+    let end = rows.len().min(STATS_SAMPLE_LIMIT as usize);
+    let sample = &rows[..end];
+    let metadata = StatsSampleMetadata {
+        sample_limit: STATS_SAMPLE_LIMIT as usize,
+        sample_truncated: end < rows.len(),
+        sample_since_ms: sample.last().map(|row| row.i64_at(1)).transpose()?,
+        sample_until_ms: sample.first().map(|row| row.i64_at(1)).transpose()?,
+    };
+    let elapsed = sample
+        .iter()
+        .map(|row| non_negative_u64(row.i64_at(0)?, "elapsed_ms"))
+        .collect::<Result<_>>()?;
+    Ok((elapsed, metadata))
 }
 
 fn decode_slow_rows<R: DecodeRemoteRow>(rows: &[R]) -> Result<Vec<LatencySlowRow>> {
@@ -1345,17 +1451,38 @@ fn decode_slow_rows<R: DecodeRemoteRow>(rows: &[R]) -> Result<Vec<LatencySlowRow
         .collect()
 }
 
+fn decode_timeseries_samples<R: DecodeRemoteRow>(
+    rows: &[R],
+) -> Result<(Vec<super::timeseries::Sample>, bool)> {
+    let end = rows.len().min(super::timeseries::SAMPLE_LIMIT);
+    let samples = rows[..end]
+        .iter()
+        .map(|row| {
+            Ok(super::timeseries::Sample {
+                created_at_ms: row.i64_at(0)?,
+                elapsed_ms: non_negative_u64(row.i64_at(1)?, "elapsed_ms")?,
+                error: row.i64_at(2)? != 0,
+                has_response: row.i64_at(3)? != 0,
+                servfail: row.i64_at(4)? != 0,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((samples, end < rows.len()))
+}
+
 fn decode_timeseries<R: DecodeRemoteRow>(
     rows: &[R],
-    bucket: super::model::TimeseriesBucket,
+    window: &super::timeseries::Window,
 ) -> Result<Vec<TimeseriesPoint>> {
     rows.iter()
         .map(|row| {
             Ok(TimeseriesPoint {
-                bucket_ms: bucket.start(row.i64_at(0)?)?,
+                bucket_ms: window.start(row.i64_at(0)?)?,
                 total: non_negative_u64(row.i64_at(1)?, "total")?,
                 error_count: non_negative_u64(row.i64_at(2)?, "errors")?,
                 no_response_count: non_negative_u64(row.i64_at(3)?, "missing")?,
+                servfail_count: non_negative_u64(row.i64_at(6)?, "servfails")?,
+                partial: false,
                 avg_ms: row.f64_at(4)?,
                 p95_ms: non_negative_u64(row.i64_at(5)?, "p95")?,
             })
@@ -1385,7 +1512,7 @@ fn record_filter_clauses(
         clauses.push(format!(
             "{alias}.id IN (
                 SELECT s.record_id FROM {steps} s
-                WHERE s.kind = 'matcher' AND s.outcome = 'matched' AND s.tag = {value}
+                WHERE s.kind = 'matcher' AND s.outcome IN ('matched', 'always_true_matched', 'always_false_matched') AND s.tag = {value}
             )",
             steps = tables.steps
         ));
@@ -1410,6 +1537,26 @@ fn record_filter_clauses(
                 WHERE q.record_id = {alias}.id AND q.name_lc LIKE {value} ESCAPE '!'
             )",
             questions = tables.questions
+        ));
+    }
+    if let Some(qname) = filter.qname_exact.as_deref() {
+        let value = builder.bind(BindValue::Text(qname.to_ascii_lowercase()));
+        clauses.push(format!(
+            "{alias}.id IN (SELECT q.record_id FROM {questions} q WHERE q.name_lc = {value})",
+            questions = tables.questions,
+        ));
+    }
+    if let Some(client_ip) = filter.client_ip_exact.as_deref() {
+        let value = builder.bind(BindValue::Text(client_ip.to_string()));
+        clauses.push(format!("{alias}.client_ip = {value}"));
+    }
+    if let Some(bucket) = filter.rcode_bucket.as_deref() {
+        let value = builder.bind(BindValue::Text(bucket.to_string()));
+        clauses.push(format!(
+            "(CASE WHEN {alias}.rcode IS NOT NULL THEN NULL
+                   WHEN {alias}.error IS NOT NULL THEN '_ERROR'
+                   WHEN {alias}.has_response = 0 THEN '_NO_RESPONSE'
+                   ELSE '_UNKNOWN' END) = {value}"
         ));
     }
     if let Some(qtype) = filter.qtype.as_deref() {
@@ -1541,6 +1688,7 @@ trait DecodeRemoteRow {
     fn decode_record(&self) -> Result<RecordRow>;
     fn decode_step(&self) -> Result<StepJson>;
     fn i64_at(&self, index: usize) -> Result<i64>;
+    fn optional_i64_at(&self, index: usize) -> Result<Option<i64>>;
     fn f64_at(&self, index: usize) -> Result<f64>;
     fn string_at(&self, index: usize) -> Result<String>;
     fn optional_string_at(&self, index: usize) -> Result<Option<String>>;
@@ -1618,6 +1766,10 @@ macro_rules! impl_remote_row_decoder {
                     tag: self.optional_string_at(4)?,
                     outcome: self.string_at(5)?,
                 })
+            }
+
+            fn optional_i64_at(&self, index: usize) -> Result<Option<i64>> {
+                Ok(self.try_get(index)?)
             }
 
             fn i64_at(&self, index: usize) -> Result<i64> {
