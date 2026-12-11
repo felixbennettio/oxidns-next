@@ -9,10 +9,28 @@ import ReleaseCard from '@site/src/components/ReleaseCard';
 
 本页首先记录 OxiDNS Next 的版本；后续内容保留为上游 OxiDNS 的历史版本记录。
 
+## 2026-12
+
+<div className="release-stack">
+  <ReleaseCard version="v0.3.0" badge="Minor Release" date="2026-12-11" defaultOpen>
+    **版本定位**
+
+    - 完整同步上游至 `c9daa98d`，包含 OxiDNS v1.7.1。
+
+    **主要变更**
+
+    - 新增 EDNS 选项过滤、分支负载均衡和缓存批量删除。保留账户认证、PostgreSQL、MySQL 和 Redis。
+
+    **配置与升级说明**
+
+    - SQLite 查询记录采用 v2。旧 v1 表保留，新版从空历史开始。常规统计查询需要明确时间范围，最长 24 小时。
+  </ReleaseCard>
+</div>
+
 ## 2026-09
 
 <div className="release-stack">
-  <ReleaseCard version="v0.2.0" badge="Minor Release" date="2026-09-18" defaultOpen>
+  <ReleaseCard version="v0.2.0" badge="Minor Release" date="2026-09-18">
       **版本定位**
 
       - Minor Release。v0.2.0 同步上游至 v1.5.2，并保留 OxiDNS Next 的账户、远程 SQL 存储、Redis 缓存、品牌和独立发布链路。

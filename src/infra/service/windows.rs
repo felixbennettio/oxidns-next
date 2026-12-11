@@ -57,13 +57,15 @@ fn run_windows_service() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = mpsc::channel::<WindowsServiceEvent>();
     let ctrl_tx = shutdown_tx.clone();
 
-    let status_handle = service_control_handler::register(super::SERVICE_LABEL, move |event| match event {
-        ServiceControl::Stop | ServiceControl::Shutdown => {
-            let _ = ctrl_tx.send(WindowsServiceEvent::StopRequested);
-            ServiceControlHandlerResult::NoError
+    let status_handle = service_control_handler::register(super::SERVICE_LABEL, move |event| {
+        match event {
+            ServiceControl::Stop | ServiceControl::Shutdown => {
+                let _ = ctrl_tx.send(WindowsServiceEvent::StopRequested);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
         }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-        _ => ServiceControlHandlerResult::NotImplemented,
     })
     .map_err(|e| DnsError::runtime(format!("Failed to register service control handler: {e}")))?;
 

@@ -9,10 +9,28 @@ import ReleaseCard from '@site/src/components/ReleaseCard';
 
 This page lists OxiDNS Next releases first. The remaining entries are retained as the historical release record of upstream OxiDNS.
 
+## 2026-12
+
+<div className="release-stack">
+  <ReleaseCard version="v0.3.0" badge="Minor Release" date="2026-12-11" defaultOpen>
+    **Release Scope**
+
+    - Synchronizes upstream through `c9daa98d`, including OxiDNS v1.7.1.
+
+    **Changes**
+
+    - Adds EDNS option filtering, branch load balancing, and bulk cache deletion. Retains account authentication, PostgreSQL, MySQL, and Redis.
+
+    **Compatibility and Upgrade Notes**
+
+    - SQLite query history starts fresh in v2. Existing v1 tables stay on disk. Standard statistics queries require explicit time bounds and support windows of up to 24 hours.
+  </ReleaseCard>
+</div>
+
 ## 2026-09
 
 <div className="release-stack">
-  <ReleaseCard version="v0.2.0" badge="Minor Release" date="2026-09-18" defaultOpen>
+  <ReleaseCard version="v0.2.0" badge="Minor Release" date="2026-09-18">
       **Release Scope**
 
       - Minor Release. v0.2.0 synchronizes upstream through v1.5.2 while preserving OxiDNS Next accounts, remote SQL storage, Redis caching, branding, and its independent release channel.

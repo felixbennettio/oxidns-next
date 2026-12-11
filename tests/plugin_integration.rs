@@ -6471,7 +6471,9 @@ plugins:
         response.add_answer(oxidns_next::proto::Record::from_rdata(
             pending.first_question().unwrap().name().clone(),
             60,
-            oxidns_next::proto::RData::A(oxidns_next::proto::rdata::A(Ipv4Addr::new(192, 0, 2, 35))),
+            oxidns_next::proto::RData::A(oxidns_next::proto::rdata::A(Ipv4Addr::new(
+                192, 0, 2, 35,
+            ))),
         ));
         upstream.send_to(&response.to_bytes()?, peer).await?;
         timeout(Duration::from_secs(2), &mut shutdown)
@@ -6711,7 +6713,9 @@ plugins:
         response.add_answer(oxidns_next::proto::Record::from_rdata(
             pending.first_question().unwrap().name().clone(),
             60,
-            oxidns_next::proto::RData::A(oxidns_next::proto::rdata::A(Ipv4Addr::new(192, 0, 2, 35))),
+            oxidns_next::proto::RData::A(oxidns_next::proto::rdata::A(Ipv4Addr::new(
+                192, 0, 2, 35,
+            ))),
         ));
         upstream.send_to(&response.to_bytes()?, peer).await?;
         timeout(Duration::from_secs(2), &mut shutdown)

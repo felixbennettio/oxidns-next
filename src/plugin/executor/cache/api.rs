@@ -610,15 +610,14 @@ impl ApiHandler for CacheEntriesDeleteHandler {
             Err(err) => return json_error(StatusCode::BAD_REQUEST, "invalid_delete_request", err),
         };
         let deleted_entries = match selection {
-            DeleteSelection::Ids(keys) => {
-                keys.iter()
-                    .filter(|key| {
-                        let removed = self.cache_map.remove(key);
-                        self.invalidate_shared(key);
-                        removed
-                    })
-                    .count()
-            }
+            DeleteSelection::Ids(keys) => keys
+                .iter()
+                .filter(|key| {
+                    let removed = self.cache_map.remove(key);
+                    self.invalidate_shared(key);
+                    removed
+                })
+                .count(),
             DeleteSelection::Filter(query) => {
                 let now = AppClock::elapsed_millis();
                 self.cache_map

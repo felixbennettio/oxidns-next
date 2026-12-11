@@ -2482,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "oxidns-next"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "oxidns-next-ripset"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "libc",
  "thiserror 2.0.18",

@@ -16,8 +16,6 @@ use super::backend::{
     CleanupResult, ClearHistoryResult, DatabaseCoordinator, RecorderBackend, SpaceReclaimResult,
     SpaceStats, WriterCommand, WriterThreadContext,
 };
-#[cfg(test)]
-use super::model::{RecordRow, StepJson};
 use super::model::{
     DistributionQuery, DistributionResponse, DistributionRow, LatencyHistogramBucket, LatencyQuery,
     LatencySlowRow, LatencySummary, ListCursor, ListQuery, PendingRecord, PluginStatsKind,
@@ -25,6 +23,8 @@ use super::model::{
     RecordSummaryRow, StatsSampleMetadata, TableNames, TimeseriesPoint, TimeseriesQuery,
     TimeseriesResponse, TopBucketRow, TopBucketsResponse, TopQuery,
 };
+#[cfg(test)]
+use super::model::{RecordRow, StepJson};
 use super::persistence::{
     PreparedRecord, RECORD_COLUMNS, StoredRecord, assemble_records, insert_batch, load_steps,
     prepare_pending,

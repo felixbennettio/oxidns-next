@@ -540,7 +540,8 @@ impl TimeseriesBucket {
             Self::Minute => 60_000,
             Self::Hour => 3_600_000,
             Self::Day => 86_400_000,
-            // Calendar months have variable duration; point timestamps are authoritative.
+            // Calendar months have variable duration; point timestamps are
+            // authoritative.
             Self::Month => 0,
             Self::Auto => {
                 let intervals = [

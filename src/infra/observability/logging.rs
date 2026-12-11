@@ -25,7 +25,6 @@ use crate::infra::clock::AppClock;
 use crate::infra::observability::log_buffer::{
     LogBuffer, LogLayer, QUERY_LOG_TARGET, install_global_log_buffer,
 };
-
 use crate::infra::system::try_system_timezone;
 
 /// Keeps every non-blocking log writer alive for the process lifetime.
